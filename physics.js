@@ -24,11 +24,13 @@
   const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 
   // input layer (race setup; the drift build keeps its own angle-holding steering)
-  const PAD_RATE = 6;                  // /s: virtual steering wheel follows the stick (full travel 0.17 s)
-  const KB_RATE0 = 1, KB_RATE1 = 8;    // /s, /s^2: a held key turns the wheel faster the longer it is held (100 ms tap ~ 14 %, full ~ 0.39 s)
-  const KB_RET = 5;                    // /s: key release and reversal
-  const RW_T = 0.3;                    // s: shortest pad / keyboard sweep of the road wheels across the speed's range (+0.4 s from 60 to 100 km/h)
-  const RW_RATE = 1.6;                 // rad/s: road-wheel rate cap on pad, keyboard and touch
+  const PAD_RATE = 8;                  // /s: virtual steering wheel follows the stick (full travel 0.125 s)
+  const KB_RATE0 = 3, KB_RATE1 = 16;   // /s, /s^2: a held key turns the wheel faster the longer it is held (100 ms tap 38 %, full 0.21 s)
+  const KB_RET = 6, KB_REV = 10;       // /s: key release; the opposite key back through centre (the held time keeps counting)
+  const RW_T = 0.12, RW_X = 0.12;      // s: shortest pad / keyboard sweep of the road wheels across the speed's range (+RW_X from 60 to 100 km/h)
+  const RW_BACK = 2;                   // toward or across centre (release, reversal) the road wheels move this much faster
+  const YAW_CAP = 0.85, YAW_CAP0 = 0.95, YAW_K = 0.8;   // virtual hands: past YAW_CAP (assists off: YAW_CAP0) x the grip-limit yaw rate (mu g / V), steering with the yaw eases off YAW_K rad per rad/s (grip driving only)
+  const RW_RATE = 3.0;                 // rad/s: road-wheel rate cap on pad, keyboard and touch (x RW_BACK toward centre); binds below ~40 km/h (town turns), RW_T above
   const CS_MAXANG = 0.5, CS_DAMP = 0.06;   // countersteer help: largest self-steer angle (rad), yaw damping (s)
   const ESC_TAU = 0.12, ESC_MAX = 0.3;     // stability control: s to cancel a yaw-rate error, largest single-wheel brake (x m g R)
 
@@ -49,7 +51,8 @@
   // (cdiff: AWD centre coupling); coast = engine braking at the redline (Nm); rideF/rideR ride frequencies (Hz); rollG roll gradient
   // (deg/g); rollF front share of roll stiffness; hra roll-axis height (m); muD: the drift build's grip when it differs from mu.
   // Optional: csr rear share of compliance steer (same phase, default 0.1); tr rack and column lag (s, default 0.05); K understeer
-  // gradient (deg/g) where cs + 0.4 misses it; zF / zR damper ratios (default 0.3); izz dynamic yaw index (default 1.1).
+  // gradient (deg/g) where cs + 0.4 misses it; zF / zR damper ratios (default 0.3); izz dynamic yaw index (default 1.1);
+  // strR rear spring spacing / track (solid axle, default 1).
   // The 1993-97 Ranger: recirculating-ball box (tr 0.09) and leaf-spring roll understeer at the rear axle (csr 0.45).
   const CARS = [
     { id: 'mazda3', name: '2021 Mazda3 2.5 Turbo', sub: 'Hatchback', color: 0xf3f3ee, style: 'hatch',
@@ -57,25 +60,25 @@
       tq: [[1000, 220], [2000, 434], [3500, 434], [5000, 355], [6300, 270]], redline: 6300, idle: 800,
       gears: [3.552, 2.022, 1.452, 1.0, 0.708, 0.599], final: 4.33, drive: 'AWD', rearShare: 0.4, mu: 1.0, cda: 0.66, vgov: 134,
       ratio: 15, ltl: 2.7, steer: 36.8, tyre: 'touring', cs: 2.8, cx: 1.09, bias: 0.70, diff: [0, 0, 0], cdiff: [50, 0.3, 0.1], coast: 80,
-      rideF: 1.35, rideR: 1.50, rollG: 4.5, rollF: 0.58, hra: 0.10 },
+      rideF: 1.35, rideR: 1.50, rollG: 4.0, rollF: 0.58, hra: 0.10 },
     { id: 'ranger', name: 'Ford Ranger Splash', sub: 'Flareside pickup', color: 0xc8161d, style: 'pickup',
       m: 1430, wb: 2.74, fw: 0.57, track: 1.45, hcg: 0.62, R: 0.33, L: 4.69, W: 1.76, H: 1.62,
       tq: [[800, 240], [2400, 305], [3200, 300], [4200, 271], [5200, 200]], redline: 5200, idle: 750,
       gears: [3.40, 2.05, 1.31, 1.0, 0.79], final: 3.73, drive: 'RWD', mu: 0.87, cda: 0.95, vgov: 98,
       ratio: 18, ltl: 3.0, steer: 33.9, tyre: 'truck', cs: 4.3, csr: 0.45, K: 5.3, tr: 0.09, cx: 1.015, bias: 0.68, diff: [0, 0, 0], coast: 65,
-      rideF: 1.30, rideR: 1.70, rollG: 7.0, rollF: 0.56, hra: 0.15 },
+      rideF: 1.30, rideR: 1.70, rollG: 6.0, rollF: 0.56, hra: 0.15, strR: 0.85 },
     { id: 'passat', name: 'Volkswagen Passat', sub: 'Sedan', color: 0x7d8288, style: 'sedan',
       m: 1470, wb: 2.80, fw: 0.60, track: 1.57, hcg: 0.55, R: 0.334, L: 4.87, W: 1.83, H: 1.49,
       tq: [[1000, 160], [1500, 250], [4750, 250], [6200, 195], [6500, 180]], redline: 6500, idle: 800,
       gears: [4.148, 2.37, 1.556, 1.155, 0.859, 0.686], final: 3.5, drive: 'FWD', mu: 0.95, cda: 0.64, vgov: 126,
       ratio: 16, ltl: 2.7, steer: 34.6, tyre: 'touring', cs: 3.6, cx: 1.10, bias: 0.72, diff: [0, 0.15, 0], coast: 65,
-      rideF: 1.25, rideR: 1.40, rollG: 5.5, rollF: 0.54, hra: 0.10 },
+      rideF: 1.25, rideR: 1.40, rollG: 5.0, rollF: 0.54, hra: 0.10 },
     { id: 'dart', name: 'Dodge Dart', sub: 'Sedan', color: 0xf1f1f1, style: 'sedan2',
       m: 1445, wb: 2.70, fw: 0.61, track: 1.57, hcg: 0.55, R: 0.317, L: 4.67, W: 1.83, H: 1.47,
       tq: [[1000, 150], [2500, 200], [4800, 232], [6250, 209], [6500, 195]], redline: 6500, idle: 800,
       gears: [4.212, 2.637, 1.8, 1.386, 1.0, 0.772], final: 3.4, drive: 'FWD', mu: 0.95, cda: 0.62, vgov: 127,
       ratio: 15, ltl: 3.0, steer: 33.8, tyre: 'touring', cs: 3.6, cx: 1.21, bias: 0.72, diff: [0, 0, 0], coast: 70,
-      rideF: 1.30, rideR: 1.45, rollG: 5.5, rollF: 0.52, hra: 0.10 },
+      rideF: 1.30, rideR: 1.45, rollG: 5.0, rollF: 0.52, hra: 0.10 },
     { id: 'mustang', name: 'Ford Mustang GT', sub: 'Coupe', color: 0xe2581c, style: 'coupe',
       m: 1720, wb: 2.72, fw: 0.54, track: 1.62, hcg: 0.50, R: 0.343, L: 4.78, W: 1.92, H: 1.38,
       tq: [[1000, 380], [3000, 520], [4600, 570], [7000, 468], [7500, 420]], redline: 7500, idle: 850,
@@ -87,13 +90,13 @@
       tq: [[1000, 130], [2500, 180], [4000, 205], [7000, 184], [7500, 170]], redline: 7500, idle: 850,
       gears: [5.087, 2.991, 2.035, 1.594, 1.286, 1.0], final: 2.866, drive: 'RWD', mu: 1.03, muD: 1.0, cda: 0.6, vgov: 135,
       ratio: 15.5, ltl: 2.7, steer: 35.7, tyre: 'summer', cs: 2.1, cx: 1.12, bias: 0.62, diff: [30, 0.25, 0.12], coast: 55,
-      rideF: 1.25, rideR: 1.35, rollG: 5.5, rollF: 0.53, hra: 0.08 },
+      rideF: 1.25, rideR: 1.35, rollG: 5.0, rollF: 0.53, hra: 0.08 },
     { id: 'crownvic', name: 'Ford Crown Victoria', sub: 'Police Interceptor', color: 0x16181d, style: 'sedan3',
       m: 1870, wb: 2.91, fw: 0.56, track: 1.63, hcg: 0.56, R: 0.345, L: 5.39, W: 1.99, H: 1.48,
       tq: [[800, 300], [3000, 390], [4000, 403], [5000, 355], [5800, 290]], redline: 5800, idle: 700,
       gears: [2.84, 1.55, 1.0, 0.70], final: 3.55, drive: 'RWD', mu: 0.9, cda: 0.8, vgov: 129,
       ratio: 18.5, ltl: 2.9, steer: 33.1, tyre: 'touring', cs: 4.4, cx: 1.02, bias: 0.66, diff: [0, 0, 0], coast: 85,
-      rideF: 1.20, rideR: 1.35, rollG: 6.0, rollF: 0.58, hra: 0.12 },
+      rideF: 1.20, rideR: 1.35, rollG: 5.5, rollF: 0.58, hra: 0.12, strR: 0.7 },
     // W213 E300, US MY2017-20 RWD: M274 2.0 I4 with ONE turbo (not a twin-turbo), 241 hp @ 5500, 370 Nm @ 1300-4000; 9G-TRONIC; 130 mph governed
     { id: 'e300', name: 'Mercedes-Benz E300', sub: 'Sport sedan', color: 0x16181d, style: 'sedan',
       m: 1720, wb: 2.939, fw: 0.52, track: 1.61, hcg: 0.54, R: 0.338, L: 4.923, W: 1.852, H: 1.468,
@@ -148,15 +151,18 @@
     s.diff = s.diff || (s.lock >= 1 ? [Infinity, 0, 0] : s.lock >= 0.3 ? [60, 0.3, 0.3] : [0, 0, 0]);
     s.cs = s.cs || 0; s.csr = s.csr === undefined ? 0.1 : s.csr; s.bias = s.bias || 0.66; s.coast = s.coast || 0.14 * Math.max(...s.tq.map((p) => p[1]));
     s.ratio = s.ratio || 15; s.ltl = s.ltl || 2.7; s.tr = drift ? 0 : s.tr || 0.05;
-    let kSus = 1;
     s.tyF = tyreAxle(ty, 1, cx); s.tyR = tyreAxle(ty, 1, cx);
     if (drift) {
-      s.drive = 'RWD'; s.diff = [Infinity, 0, 0]; s.steer = 54; s.mu = s.muD || s.mu; s.cs = 0; s.bias = 0.60; kSus = 1.2;
-      s.tyF = tyreAxle(ty, 1.06, cx); s.tyR = tyreAxle(TYRES.drift, 0.95, TYRES.drift.cx);
+      s.drive = 'RWD'; s.diff = [Infinity, 0, 0]; s.steer = 54; s.mu = s.muD || s.mu; s.cs = 0; s.bias = 0.60;
+      // coilovers: springs 1.2x stock (1.4-2.0 Hz, keeps the wheels loaded on rough roads), stiff bars for a 2.75 deg/g roll gradient,
+      // dampers firm at low speed (50 % critical in bump: body roll and pitch settle) and digressive past the knee (s.dhs, below)
+      s.rideF = (s.rideF || 1.3) * 1.2; s.rideR = (s.rideR || 1.45) * 1.2; s.rollG = 2.75; s.zF = s.zR = 0.5;
+      // front tyres: half the relaxation length (a quicker yaw build-up on a key press)
+      s.tyF = tyreAxle(ty, 1.06, cx); s.tyF.sig *= 0.5; s.tyR = tyreAxle(TYRES.drift, 0.95, TYRES.drift.cx);
       s.pwr = Math.max(1.25, 0.24 * s.m / hp);
     }
     s.hp = Math.round(hp * s.pwr);
-    s.a = s.wb * (1 - s.fw); s.b = s.wb * s.fw; s.Izz = (drift ? 1.2 : s.izz || 1.1) * s.m * s.a * s.b;      // ponytail: one dynamic index (top of the real 0.9-1.1 spread) for every race car, the drift build keeps the 1.2 its helper is tuned on; per-car Izz from measured data if it turns up
+    s.a = s.wb * (1 - s.fw); s.b = s.wb * s.fw; s.Izz = (drift ? 1.0 : s.izz || 1.1) * s.m * s.a * s.b;      // ponytail: one dynamic index (top of the real 0.9-1.1 spread) for every race car, 1.0 for the drift build (stripped interior, quicker turn-in; its helper is tuned on it); per-car Izz from measured data if it turns up
     s.steerRad = s.steer * DEG; s.Kus = (s.K || s.cs + 0.4) * DEG;      // understeer gradient (rad/g) for the pad / keyboard range and ESC
     // rack: on-centre ratio from the steering wheel, mildly progressive to the lock that gives the real turning circle
     s.SWmax = s.ltl * Math.PI; s.d0 = s.SWmax / s.ratio; s.pk = s.steerRad / s.d0 - 1;
@@ -166,15 +172,19 @@
     s.brakeT = s.m * G * 1.3 * s.R; s.hbT = s.m * G * (drift ? 1.0 : 0.6) * s.R;
     s.Iw = 1.1; s.Ie = 0.18;      // ponytail: one engine inertia for every car (keeps the 0-60 calibration); per-car Ie with a 0-60 recheck
     // sprung body: corner springs from the ride frequencies, roll stiffness from the roll gradient (split by rollF, the difference to
-    // the springs is the anti-roll bar), dampers at 30 % critical in bump, 1.6x in rebound
+    // the springs is the anti-roll bar, never negative), dampers at 30 % critical in bump, s.reb x in rebound (race 2.0, drift 2.5).
+    // strR: a solid rear axle's springs sit inboard of the wheels (strR x track), so they give strR^2 of the roll stiffness a spring at
+    // the wheel would; the corner spring stays at the wheel (right heave and pitch) and arbR takes back the rest
     // ponytail: the full mass is sprung, no unsprung mass or tyre stiffness (no wheel hop); a 2-DOF corner at 240 Hz if hop matters
     // ponytail: one roll-axis height, no anti-dive / anti-squat geometry; per-axle roll centres and pitch-centre geometry next
     const t2 = s.track * s.track / 2, mcF = s.m * s.fw / 2, mcR = s.m * (1 - s.fw) / 2;
     s.fsF = mcF * G; s.fsR = mcR * G;
-    s.kF = mcF * Math.pow(2 * Math.PI * (s.rideF || 1.3), 2) * kSus; s.kR = mcR * Math.pow(2 * Math.PI * (s.rideR || 1.45), 2) * kSus;
+    s.kF = mcF * Math.pow(2 * Math.PI * (s.rideF || 1.3), 2); s.kR = mcR * Math.pow(2 * Math.PI * (s.rideR || 1.45), 2);
     s.hra = s.hra === undefined ? 0.1 : s.hra;
-    const Kphi = s.m * G * (s.hcg - s.hra) * (1 / ((s.rollG || 5) * DEG) + 1) * kSus, rF = s.rollF || 0.56;
-    s.arbF = (rF * Kphi - s.kF * t2) / t2; s.arbR = ((1 - rF) * Kphi - s.kR * t2) / t2;
+    const Kphi = s.m * G * (s.hcg - s.hra) * (1 / ((s.rollG || 5) * DEG) + 1), rF = s.rollF || 0.56;
+    const sR2 = (s.strR || 1) * (s.strR || 1);
+    s.arbF = Math.max(0, (rF * Kphi - s.kF * t2) / t2); s.arbR = Math.max(0, ((1 - rF) * Kphi - s.kR * sR2 * t2) / t2) - (1 - sR2) * s.kR;
+    s.reb = drift ? 2.5 : 2.0; s.dhs = drift ? 0.2 : 0.4;
     s.cbF = 2 * (s.zF || 0.3) * Math.sqrt(s.kF * mcF); s.cbR = 2 * (s.zR || 0.3) * Math.sqrt(s.kR * mcR);
     s.Ixx = 0.9 * s.m * (s.W * s.W + s.H * s.H) / 12; s.Iyy = 0.85 * s.m * (s.L * s.L + s.H * s.H) / 12;
     return { spec: s, x: 0, y: 0, psi: 0, vx: 0, vy: 0, r: 0, w: [0, 0, 0, 0], steer: 0, gear: 1, rpm: s.idle,
@@ -270,9 +280,9 @@
       const tgt = clamp(inp.steer, -1, 1);
       if (dev === 'pad') { c.sx += clamp(tgt - c.sx, -PAD_RATE * dt, PAD_RATE * dt); c.tH = 0; }
       else {
-        const press = tgt * c.sx >= 0 && Math.abs(tgt) > Math.abs(c.sx);
-        c.tH = press ? c.tH + dt : 0;
-        const rate = (press ? KB_RATE0 + KB_RATE1 * c.tH : KB_RET) * dt;
+        const rev = tgt * c.sx < 0, press = !rev && Math.abs(tgt) > Math.abs(c.sx);
+        c.tH = press || rev ? c.tH + dt : 0;
+        const rate = (rev ? KB_REV : press ? KB_RATE0 + KB_RATE1 * c.tH : KB_RET) * dt;
         c.sx += clamp(tgt - c.sx, -rate, rate);
       }
       // full input = the steady-state limit on asphalt (geometry at mu g + the car's understeer at mu g) plus a little slip: past the
@@ -293,10 +303,13 @@
         const gw = (1 - ax) * clamp((Math.abs(dirR) - 0.8 * aR) / (0.6 * aR), 0, 1) * clamp((speed - 3) / 3, 0, 1);
         dt0 += gw * (clamp(trav, -CS_MAXANG, CS_MAXANG) - dt0) - gw * CS_DAMP * c.r;
       }
+      // ponytail: the cap uses asphalt mu (on grass the yaw never reaches it, so grass turn-in is as before); scale by the fronts' SURF mu if loose-ground overshoot matters
+      { const ex = Math.abs(c.r) - (csHelp ? YAW_CAP : YAW_CAP0) * s.mu * G / Math.max(speed, 5); if (ex > 0 && dt0 * c.r > 0) dt0 -= (1 - sliding) * Math.sign(c.r) * Math.min(Math.abs(dt0), YAW_K * ex); }
       c.sw = sx * s.SWmax;
       // the road wheels cross the range in use in no less than RW_T (at speed the range is small, so a stick snap or a held key turns
       // in at a pace the yaw can follow), and never faster than RW_RATE
-      const rw = Math.min(RW_RATE, Math.max(L, Math.abs(dt0)) / (RW_T + 0.4 * clamp((speed - 16.7) / 11.1, 0, 1))) * dt;
+      const back = dt0 * c.steer < 0 || Math.abs(dt0) < Math.abs(c.steer) ? RW_BACK : 1;
+      const rw = back * Math.min(RW_RATE, Math.max(L, Math.abs(dt0)) / (RW_T + RW_X * clamp((speed - 16.7) / 11.1, 0, 1))) * dt;
       c.steer += clamp(dt0 - c.steer, -rw, rw);
     }
 
@@ -324,9 +337,9 @@
       let dd = (hh[i] - c.hhP[i]) * idt - (c.vh + X[i] * c.vp + Y[i] * c.vr);
       dd = dd > 5 ? 5 : dd < -5 ? -5 : dd;
       const k = f ? s.kF : s.kR, cb = f ? s.cbF : s.cbR;
-      // two-slope damper (AC slow/fast): full rate to 0.12 m/s, 0.4x beyond; rebound 1.6x bump
-      const sl = dd > 0.12 ? 0.12 + 0.4 * (dd - 0.12) : dd < -0.12 ? -0.12 + 0.4 * (dd + 0.12) : dd;
-      FS[i] = (f ? s.fsF : s.fsR) + k * d + (dd > 0 ? cb : 1.6 * cb) * sl + (d > 0.08 ? 10 * k * (d - 0.08) : 0);
+      // two-slope damper (AC slow/fast): full rate to 0.12 m/s, s.dhs x beyond (0.4, drift 0.2); rebound s.reb x bump
+      const sl = dd > 0.12 ? 0.12 + s.dhs * (dd - 0.12) : dd < -0.12 ? -0.12 + s.dhs * (dd + 0.12) : dd;
+      FS[i] = (f ? s.fsF : s.fsR) + k * d + (dd > 0 ? cb : s.reb * cb) * sl + (d > 0.08 ? 10 * k * (d - 0.08) : 0);
       DI[i] = d; DD[i] = dd; c.hhP[i] = hh[i];
       if (d > dmax) { dmax = d; imax = i; }
     }
@@ -601,7 +614,7 @@
       const ab = Math.abs(beta), want = hbOn || (c.thr > 0.8 && Math.abs(inp.steer) > 0.5);
       // (loose ground slides by itself: the push fades out on gravel and grass)
       const grip = clamp(((SURF[c.surf[2]].mu + SURF[c.surf[3]].mu) / 2 - 0.7) / 0.3, 0, 1);
-      if (want) MZ += s.Izz * 3.0 * grip * Math.sign(inp.steer) * clamp((40 * DEG - ab) / (20 * DEG), 0, 1) * clamp((speed - 5) / 5, 0, 1);
+      if (want) MZ += s.Izz * 3.9 * grip * Math.sign(inp.steer) * clamp((40 * DEG - ab) / (20 * DEG), 0, 1) * clamp((speed - 5) / 5, 0, 1);
       if (ab > 55 * DEG) MZ += Math.sign(beta) * s.Izz * (6 * (ab - 55 * DEG) + 2 * Math.max(0, (ab - c.bPrev) / dt));
     }
     c.bPrev = Math.abs(beta);

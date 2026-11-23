@@ -112,7 +112,7 @@
     car = P.makeCar(spec, drift); car.manual = S.manual;
     if (old) { car.x = old.x; car.y = old.y; car.psi = old.psi; }
     if (view) scene.remove(view.group);
-    view = B.buildCar(car.spec); view.group.rotation.order = 'YZX'; view.spin = [0, 0, 0, 0]; view.hood = hoodCam(view, car.spec); scene.add(view.group);
+    view = B.buildCar(car.spec); view.group.rotation.order = 'YZX'; view.spin = [0, 0, 0, 0]; view.piv = view.wheels.map((w) => w.parent); view.pv0 = view.piv.map((p) => p.position.clone()); view.hood = hoodCam(view, car.spec); scene.add(view.group);
     carLights();
     const factory = lin(spec.color).getHex(); view.paint = new Set();      // every material in the factory colour is body paint
     view.group.traverse((o) => { if (o.isMesh) for (const m of Array.isArray(o.material) ? o.material : [o.material]) if (m.color && m.color.getHex() === factory) view.paint.add(m); });
@@ -151,10 +151,21 @@
     let psi = Math.atan2(-r.tz, r.tx); if (Math.cos(psi - q.psi) < 0) psi += Math.PI;
     placeCar(r.x, -r.z, psi);
   }
+  const qA = new T.Quaternion(), qG = new T.Quaternion(), qS = new T.Quaternion(), eA = new T.Euler(0, 0, 0, 'ZYX'), yAx = new T.Vector3(0, 1, 0);
   function syncCar(dt) {
     const g = view.group, s = car.spec;
     g.position.set(car.x, car.h + 0.06, -car.y); g.rotation.set(car.roll, car.psi, car.pitch);
-    view.steer[0].rotation.y = view.steer[1].rotation.y = car.steer;
+    // planted wheels: the body rolls / pitches / heaves; each wheel pivot is counter-rotated to the ground plane under the car (gp, gr)
+    // and sits on its own ground height (hangs 0.12 m below its body corner at full droop when the body lifts off it)
+    // ponytail: wheels stay upright to the ground (no camber gain with roll); add camber = k * (roll - gr) per side if wanted
+    qA.setFromEuler(eA.set(car.roll, 0, car.pitch)).invert(); qG.setFromEuler(eA.set(car.gr, 0, car.gp)).premultiply(qA);
+    const tp = Math.tan(car.pitch), tr = Math.tan(car.roll), sgp = Math.sin(car.gp), cgp = Math.cos(car.gp), sgr = Math.sin(car.gr), cgr = Math.cos(car.gr);
+    for (let i = 0; i < 4; i++) {
+      const p = view.piv[i], b = view.pv0[i], yb = b.x * tp - b.z * tr;      // body corner rise at static ride (physics: X tp + Y tr, Y = -z)
+      // centre on the ground normal above the contact; bump drawn to 10 cm (a kerb strike's excess sinks into the kerb), droop to 12 cm
+      p.position.set(b.x - b.y * sgp * cgr, b.y * cgp * cgr + Math.min(Math.max(car.hh[i] - car.h, yb - 0.12), yb + 0.1), b.z + b.y * sgr).applyQuaternion(qA);
+      p.quaternion.copy(qG); if (i < 2) p.quaternion.multiply(qS.setFromAxisAngle(yAx, car.steer));
+    }
     for (let i = 0; i < 4; i++) { view.spin[i] -= car.w[i] * dt; view.wheels[i].rotation.z = view.spin[i]; }
     view.brake.color.setHex(car.brk > 0.05 || inp.handbrake ? 0xff2a1a : 0x6a0a0a);
   }
