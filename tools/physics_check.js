@@ -35,5 +35,45 @@ for (const spec of P.CARS) {
   assert(creep < 0.05, `${spec.id} creeps on slope ${creep}`);
   assert([c.x, c.y, c.psi, c.r].every(Number.isFinite));
 }
+
+// A physical shifter leaves the engine free in neutral and keeps pedal roles fixed in reverse.
+const simCar = P.makeCar(P.CARS[0], false);
+run(simCar, I({ gear: 0, gas: 1 }), 1, flat);
+assert.equal(simCar.gear, 0);
+assert(simCar.rpm > simCar.spec.launch && Math.abs(simCar.x) < 0.01, 'neutral revs without driving the wheels');
+const reverseCar = P.makeCar(P.CARS[0], false);
+run(reverseCar, I({ gear: -1, brake: 1 }), 1, flat);
+assert.equal(reverseCar.gear, -1);
+assert(Math.abs(reverseCar.x) < 0.01, 'brake holds the car in reverse');
+run(reverseCar, I({ gear: -1, gas: 1 }), 1, flat);
+assert(reverseCar.u < -1, 'accelerator drives backwards in reverse');
+
+const clutchCar = P.makeCar(P.CARS[0], false);
+run(clutchCar, I({ gear: 1, clutch: 1, gas: 1 }), 1, flat);
+assert(Math.abs(clutchCar.x) < 0.01, 'clutch pedal can open the driveline while in gear');
+run(clutchCar, I({ gear: 1, clutch: 0, gas: 1 }), 1, flat);
+assert(clutchCar.u > 1, 'releasing the clutch drives forward');
+P.step(clutchCar, I({ gear: -1 }), DT, flat);
+assert.equal(clutchCar.gear, 0, 'reverse selection is blocked at forward speed');
+
+const ramp = { height: (x) => 0.1 * x, surface: flat.surface };
+for (const [label, input] of [['neutral', { gear: 0 }], ['open clutch', { gear: 2, clutch: 1 }]]) {
+  const coast = P.makeCar(P.CARS[0], false);
+  run(coast, I({ ...input, device: 'wheel' }), 3, ramp);
+  assert(coast.x < -1, `${label} rolls downhill when the pedals are released`);
+  const braked = P.makeCar(P.CARS[0], false);
+  run(braked, I({ ...input, device: 'wheel', brake: 1 }), 3, ramp);
+  assert(Math.abs(braked.x) < 0.05, `brake holds the car on a slope in ${label}`);
+
+  const headings = [0, 1].map((gas) => {
+    const driftCar = P.makeCar(P.CARS[0], true);
+    driftCar.vx = 18;
+    driftCar.w.fill(driftCar.vx / driftCar.spec.R);
+    run(driftCar, I({ ...input, device: 'wheel', steer: 0.65, gas }), 1, flat);
+    return driftCar.psi;
+  });
+  assert(Math.abs(headings[1] - headings[0]) < 0.01, `revving with ${label} cannot trigger the drift throttle assist`);
+}
+
 console.table(rows);
 console.log('physics check OK');

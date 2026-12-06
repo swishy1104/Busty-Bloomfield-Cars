@@ -11,12 +11,13 @@
    diff, engine and clutch -> planar body -> sprung body (heave, pitch, roll). A dt over 1/120 s runs as 1/240 s sub-steps.
    Map frame: x east, y north, psi counter-clockwise from east. Body frame: u forward, v left.
    inp: { steer -1..1 (left +), gas, brake, handbrake 0..1, assist bool, and optional device 'wheel' | 'pad' | 'kb' | 'touch' (default kb),
-          tc 0 off / 1 low / 2 high, abs, esc, cs (countersteer help) bools; each missing assist follows inp.assist (ABS stays on) }.
+          tc 0 off / 1 low / 2 high, abs, esc, cs (countersteer help) bools; each missing assist follows inp.assist (ABS stays on),
+          optional gear (-1 reverse, 0 neutral, 1+ forward) and clutch (0 released, 1 fully pressed) }.
    Car state (read by game.js, audio.js, fx.js, player.js, tools): x y psi vx vy r w[4] steer (road-wheel angle at the axle middle, rad,
    left +) gear rpm thr brk axf ayf (90 ms filtered tyre-force accelerations, for the camera) anf h (body reference height, world: the
    ground under the CG at static ride) vh vgPrev fresh air gap fall land (closing speed at touchdown) pitch (nose up +) roll (left side up +) cut shiftT shiftCd
    manual u v speed beta slip[4] (slip speed, m/s) Fz[4] surf[4] hh[4]. Set c.fresh after moving the car: step() re-seats everything.
-   Public surface: window.DriftPhysics = { CARS, SURF, makeCar, step, shift, torqueAt, G }.
+   Public surface: window.DriftPhysics = { CARS, SURF, makeCar, step, shift, selectGear, torqueAt, G }.
    Pure (no DOM / three.js) so the tools and the bench run it under node. */
 (function (root) {
   'use strict';
@@ -205,7 +206,21 @@
   function shift(c, dir) {
     const g = c.gear + dir;
     if (g < 1 || g > c.spec.gears.length || c.gear < 1) return;
-    c.gear = g; c.shiftT = 0.16; c.shiftCd = 0.55;
+    setGear(c, g);
+  }
+
+  function setGear(c, gear) {
+    if (gear === c.gear) return;
+    c.gear = gear; c.shiftT = 0.16; c.shiftCd = 0.55;
+  }
+
+  function selectGear(c, gear) {
+    if (gear === c.gear || !Number.isInteger(gear) || gear < -1 || gear > c.spec.gears.length) return;
+    if (Math.hypot(c.vx, c.vy) > 0.8) {
+      const forward = c.vx * Math.cos(c.psi) + c.vy * Math.sin(c.psi);
+      if ((gear < 0 && forward > -0.6) || (gear > 0 && forward < -0.6)) gear = 0;
+    }
+    setGear(c, gear);
   }
 
   // per-step scratch (no allocation in step)
@@ -233,11 +248,17 @@
     const u = c.vx * cs + c.vy * sn, v = -c.vx * sn + c.vy * cs;
     const speed = Math.sqrt(u * u + v * v);
 
-    // pedals: brake at a standstill selects reverse, gas selects drive again
+    // A physical shifter selects direction directly. Other controls keep brake-to-reverse.
     let gas = inp.gas, brake = inp.brake;
-    if (c.gear > 0) { if (brake > 0.1 && gas < 0.1 && speed < 0.6 && !(inp.handbrake > 0.1)) c.gear = -1; }   // speed, not u: never mid-spin
-    else if (gas > 0.1 && brake < 0.1 && u > -0.6) c.gear = 1;
-    if (c.gear < 0) { const t = gas; gas = brake; brake = t; }
+    const explicitGear = inp.gear !== undefined;
+    if (explicitGear) {
+      selectGear(c, inp.gear > s.gears.length ? 0 : inp.gear);
+    } else {
+      if (c.gear === 0) c.gear = 1;
+      if (c.gear > 0) { if (brake > 0.1 && gas < 0.1 && speed < 0.6 && !(inp.handbrake > 0.1)) c.gear = -1; }   // speed, not u: never mid-spin
+      else if (gas > 0.1 && brake < 0.1 && u > -0.6) c.gear = 1;
+      if (c.gear < 0) { const t = gas; gas = brake; brake = t; }
+    }
     c.thr += clamp(gas - c.thr, -dt * 9, dt * 6);
     c.brk += clamp(brake - c.brk, -dt * 12, dt * 7);
 
@@ -255,8 +276,8 @@
     const tail = v * (v - s.b * c.r) > 0 ? Math.abs(beta) : 0;          // the nose-in attitude of a tight slow turn is not a slide
     const sliding = u > 2 ? clamp((tail - 0.045) / 0.07, 0, 1) * clamp((speed - 3) / 4, 0, 1) : 0;
     const trav = Math.atan2(v + s.a * c.r, Math.max(u, 1.5));          // front-axle direction of travel
-    if (s.drift) {
-      // DRIFT build (arcade, every device): speed-sensitive input; once the car slides the front wheels follow the direction of travel
+    if (s.drift && dev !== 'wheel') {
+      // DRIFT build (keys, touch and pad): speed-sensitive input; once the car slides the front wheels follow the direction of travel
       // and a gyro term damps yaw, so a held key or stick sets the front slip angle rather than fighting a spin
       // ponytail: wb / R assumes asphalt grip (loose ground only widens the slip margin); use the fronts' SURF mu if grass steering feels eager
       const grip = Math.min(s.steerRad, Math.atan(s.wb * 0.9 * G * s.mu / Math.max(v2, 0.01)) + 0.12 * sF / (1 + v2 / 900));
@@ -270,7 +291,7 @@
       c.steer += clamp(target - c.steer, -dt * 8, dt * 8);
       c.sx = clamp(inp.steer, -1, 1); c.sw = c.sx * s.SWmax;
     } else if (dev === 'wheel') {
-      // RACE, steering wheel (or raw input): the rack, nothing else
+      // A calibrated wheel has a direct steering rack in either build.
       const x = clamp(inp.steer, -1, 1);
       c.sx = x; c.sw = x * s.SWmax; c.steer = x * s.d0 * (1 + s.pk * x * x);
     } else {
@@ -365,7 +386,7 @@
 
     // ---------------------------------------------------------------- driveline
     const fShare = s.fShare, rShare = 1 - fShare, awd = fShare > 0 && rShare > 0;
-    const ratio = (c.gear > 0 ? s.gears[c.gear - 1] : -s.gears[0]) * s.final;
+    const ratio = (c.gear < 0 ? -s.gears[0] : s.gears[c.gear - 1] || 0) * s.final;
     const wd = awd ? (c.w[0] + c.w[1] + c.w[2] + c.w[3]) / 4 : fShare > 0 ? (c.w[0] + c.w[1]) / 2 : (c.w[2] + c.w[3]) / 2;
     const rpmW = wd * ratio * 30 / Math.PI;
     const launch = s.idle + c.thr * (s.launch - s.idle);
@@ -416,9 +437,12 @@
     // gear change cuts the torque for shiftT and re-syncs, as a smooth shift does). Slipping (handbrake on a rear-driven car): the
     // engine runs free, the clutch passes at most Tcap and locks again when the speeds meet: a handbrake flare revs the engine,
     // letting go kicks the clutch
-    const declutch = hbOn && rShare > 0 && (s.drift || c.manual);      // an automatic has no clutch pedal to drop
+    const declutch = hbOn && rShare > 0 && (s.drift || c.manual || explicitGear);      // opened for the handbrake
+    const clutchGrip = declutch || !ratio ? 0 : 1 - clamp(inp.clutch ?? 0, 0, 1);
+    const freeDriveline = (explicitGear || inp.clutch !== undefined) && clutchGrip === 0;
     const wE = ratio * wd;                                // engine speed the wheels ask for (rad/s)
-    if (declutch) c.clutch = 1;
+    if (clutchGrip < 1) c.clutch = 1;
+    if (c.clutch && (explicitGear || inp.clutch !== undefined)) c.shiftT = Math.max(0, c.shiftT - dt);
     let rpm, Tcl = 0, coupled = false;
     if (c.clutch) {
       rpm = c.we * 30 / Math.PI;
@@ -428,10 +452,10 @@
       // below the launch rpm the clutch grips along a stall-speed curve (an engine at idle does not lurch the car), and it hands over
       // to the launch slip once the engine has come down to the launch rpm
       const low = Math.abs(wE) * 30 / Math.PI < launch, slip = c.we - wE;
-      const Tcap = declutch ? 0 : low ? 1.2 * s.tqMax * s.pwr * Math.pow(clamp((rpm - s.idle) / (s.launch - s.idle), 0, 1), 2) : 1.5 * s.tqMax * s.pwr;
+      const Tcap = clutchGrip * (low ? 1.2 * s.tqMax * s.pwr * Math.pow(clamp((rpm - s.idle) / (s.launch - s.idle), 0, 1), 2) : 1.5 * s.tqMax * s.pwr);
       Tcl = Tcap * Math.sign(slip);
       const weN = c.we + (Te - Tcl) / s.Ie * dt;
-      if (!declutch && ((weN - wE) * slip <= 0 || Math.abs(weN - wE) < 5.2 || (low && weN * 30 / Math.PI <= launch + 50))) c.clutch = 0;   // speeds met: lock
+      if (clutchGrip === 1 && ((weN - wE) * slip <= 0 || Math.abs(weN - wE) < 5.2 || (low && weN * 30 / Math.PI <= launch + 50))) c.clutch = 0;   // speeds met: lock
       c.we = clamp(weN, s.idle * Math.PI / 30, (s.redline + 150) * Math.PI / 30);   // the idle governor keeps it running
     }
     if (!c.clutch) {
@@ -453,7 +477,7 @@
     // so the box neither short-shifts nor hunts on a hill
     c.shiftCd -= dt; c.kdT -= dt;
     c.hbK = hbOn ? 0.7 : Math.max(0, c.hbK - dt);   // handbrake entry scrubs speed: don't let that kick down into the limiter
-    if (!c.manual && c.gear > 0 && c.shiftCd <= 0 && !c.air) {
+    if (!explicitGear && !c.manual && !(inp.clutch > 0) && c.gear > 0 && c.shiftCd <= 0 && !c.air) {
       const rpmV = speed / s.R * ratio * 30 / Math.PI;     // rpm without wheelspin: spinning tyres don't cause upshifts
       const hold = Math.abs(beta) > 0.2 && speed > 6;
       c.limT = Math.max(0, c.limT + (rpmW > 0.9 * s.redline ? dt : -2 * dt));   // sitting on the limiter mid-slide: grab the next gear
@@ -611,17 +635,18 @@
       // steers on full throttle, fading out at 40 deg, so a slide starts on a flick and holds on the throttle; and a guard past
       // 55 deg that winds the angle back so an over-rotation recovers instead of spinning
       // ponytail: arcade yaw aid by design
-      const ab = Math.abs(beta), want = hbOn || (c.thr > 0.8 && Math.abs(inp.steer) > 0.5);
+      const ab = Math.abs(beta), yawInput = hbOn ? 1 : clutchGrip * Number(c.thr > 0.8 && Math.abs(inp.steer) > 0.5);
       // (loose ground slides by itself: the push fades out on gravel and grass)
       const grip = clamp(((SURF[c.surf[2]].mu + SURF[c.surf[3]].mu) / 2 - 0.7) / 0.3, 0, 1);
-      if (want) MZ += s.Izz * 3.9 * grip * Math.sign(inp.steer) * clamp((40 * DEG - ab) / (20 * DEG), 0, 1) * clamp((speed - 5) / 5, 0, 1);
+      if (yawInput > 0) MZ += yawInput * s.Izz * 3.9 * grip * Math.sign(inp.steer) * clamp((40 * DEG - ab) / (20 * DEG), 0, 1) * clamp((speed - 5) / 5, 0, 1);
       if (ab > 55 * DEG) MZ += Math.sign(beta) * s.Izz * (6 * (ab - 55 * DEG) + 2 * Math.max(0, (ab - c.bPrev) / dt));
     }
     c.bPrev = Math.abs(beta);
 
     c.vx += (FX * cs - FY * sn) / s.m * dt; c.vy += (FX * sn + FY * cs) / s.m * dt;
     c.r += MZ / s.Izz * dt;
-    if (c.thr < 0.02 && speed < 0.3 && Math.abs(c.r) < 0.12 && !c.air) { c.vx = c.vy = c.r = 0; c.w[0] = c.w[1] = c.w[2] = c.w[3] = 0; }
+    // Explicit neutral and an open pedal clutch leave the tyres and brakes free to settle on slopes.
+    if (!freeDriveline && c.thr < 0.02 && speed < 0.3 && Math.abs(c.r) < 0.12 && !c.air) { c.vx = c.vy = c.r = 0; c.w[0] = c.w[1] = c.w[2] = c.w[3] = 0; }
     c.x += c.vx * dt; c.y += c.vy * dt; c.psi += c.r * dt;
 
     // ---------------------------------------------------------------- sprung body: heave, pitch, roll (semi-implicit Euler)
@@ -643,5 +668,5 @@
     return c;
   }
 
-  root.DriftPhysics = { CARS, SURF, makeCar, step, shift, torqueAt, G };
+  root.DriftPhysics = { CARS, SURF, makeCar, step, shift, selectGear, torqueAt, G };
 })(typeof window !== 'undefined' ? window : globalThis);

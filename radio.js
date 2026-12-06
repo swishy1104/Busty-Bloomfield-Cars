@@ -228,8 +228,7 @@
   });
   let padL = false, padR = false;
   function pollPad() {
-    const pads = navigator.getGamepads ? navigator.getGamepads() : null; if (!pads) return;
-    let gp = null; for (let i = 0; i < pads.length && !gp; i++) { const g = pads[i]; if (g && g.connected && g.buttons.length >= 16) gp = g; }
+    const gp = G.getGamepad(16);
     const l = !!(gp && gp.buttons[14].pressed), r = !!(gp && gp.buttons[15].pressed);
     if (l && !padL) prev(); if (r && !padR) next();
     padL = l; padR = r;

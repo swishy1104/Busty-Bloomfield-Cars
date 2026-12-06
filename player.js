@@ -73,6 +73,12 @@
     const cash = mk('span', 'plCash', '· Cash <b>$0</b>'), fl = mk('div', 'plFlash'), hint = mk('div', 'plHint'); hint.hidden = true; st.append(hint); $('total').append(cash, fl);      // on the drift-score line (the challenge tracker owns the line above it)
     const tw = mk('button', 'tWalk', 'WALK', 'pad'); tw.setAttribute('aria-label', 'Get out, get in, enter the shop'); $('touch').append(tw);
     tw.addEventListener('pointerdown', (e) => { e.preventDefault(); if (onFoot) interact(); else exit(); }); tw.addEventListener('contextmenu', (e) => e.preventDefault());
+    const camButton = $('tCam');
+    $('touch').addEventListener('click', (e) => {
+      if (!onFoot || !camButton.contains(e.target)) return;
+      e.stopImmediatePropagation();
+      if (!B.game.panel && !B.game.photoMode && !B.golf?.camActive) pl.mode = (pl.mode + 1) % 2;
+    }, true);
     // on foot the driving pads walk: GAS forward, BRAKE back, ◀ ▶ turn, E-BRAKE run (the car's own handlers keep running; its physics is frozen)
     for (const [id, k] of [['tGas', 'f'], ['tBrk', 'b'], ['tL', 'l'], ['tR', 'r'], ['tHb', 'run']]) { const el = $(id); if (!el) continue; const set = (v) => () => { touch[k] = v; }; el.addEventListener('pointerdown', set(1)); el.addEventListener('pointerup', set(0)); el.addEventListener('pointercancel', set(0)); }
     // the pro shop panel
@@ -154,19 +160,20 @@
 
   // ------------------------------------------------------------------ in and out
   const racing = () => B.game.race && B.game.race.state !== 'done';
+  const inBounds = (x, y) => (Math.abs(x) <= W.HALF && Math.abs(y) <= W.HALF) || W.inCorridor?.(x, -y);
   function exit() {
-    if (onFoot || !built || B.game.mode !== 'drive' || B.game.panel) return false;
+    if (onFoot || !built || B.game.mode !== 'drive' || B.game.panel || B.game.photoMode) return false;
     const car = B.game.car; if (car.speed > 1 || car.air) return false;
     if (racing()) { toast('Finish the race first'); return false; }
-    car.vx = car.vy = car.r = 0; car.thr = 0; park.x = car.x; park.y = car.y;
     const s = car.spec, lx = -Math.sin(car.psi), ly = Math.cos(car.psi), fx = Math.cos(car.psi), fy = Math.sin(car.psi);
-    // beside the driver's door; the other side or behind if that spot is blocked or wet
+    const side = s.W / 2 + 0.8, end = s.L / 2 + 0.9;
     let ok = false;
-    for (const [ox, oy] of [[lx, ly], [-lx, -ly], [-fx, -fy], [fx, fy]]) {
-      const d = ox === fx || ox === -fx ? s.L / 2 + 0.9 : s.W / 2 + 0.8, x = car.x + ox * d, y = car.y + oy * d;
-      if (!W.collide(x, -y, 0.3) && W.surface(x, -y) !== 3) { pl.x = x; pl.y = y; ok = true; break; }
+    for (const [ox, oy, distance] of [[lx, ly, side], [-lx, -ly, side], [-fx, -fy, end], [fx, fy, end]]) {
+      const x = car.x + ox * distance, y = car.y + oy * distance;
+      if (inBounds(x, y) && !W.collide(x, -y, 0.32) && W.surface(x, -y) !== 3) { pl.x = x; pl.y = y; ok = true; break; }
     }
-    if (!ok) { pl.x = car.x + lx * (s.W / 2 + 0.8); pl.y = car.y + ly * (s.W / 2 + 0.8); }
+    if (!ok) { toast('No room to get out'); return false; }
+    car.vx = car.vy = car.r = 0; car.thr = 0; park.x = car.x; park.y = car.y;
     pl.psi = car.psi; pl.yaw = car.psi; pl.pitch = 0.42; pl.v = 0; pl.h = W.heightXZ(pl.x, -pl.y);
     onFoot = true; person.group.visible = true; placePerson(); doorArmed = hyp(pl.x - door()[0], pl.y - door()[1]) > DOOR_R + 1;
     keys.clear(); if (B.game.isTouch) { ui.tw.textContent = 'ENTER'; $('tGas').textContent = 'WALK'; $('tBrk').textContent = 'BACK'; $('tHb').textContent = 'RUN'; }
@@ -185,7 +192,7 @@
   }
   const LIVE = { live: true };
   function enter(v) {
-    if (!onFoot || B.game.mode !== 'drive' || B.game.panel) return false;
+    if (!onFoot || B.game.mode !== 'drive' || B.game.panel || B.game.photoMode) return false;
     v = v || nearest(); if (!v) return false;
     if (v === LIVE) { enterLive(); return true; }
     if (v.kind === 'cart') { if (!B.cartModel) return false; if (cartsLocked()) { toast('Rent a cart in the pro shop ($10)'); return false; } }
@@ -245,6 +252,7 @@
   }
   function buy(holes, mode, price) {
     if (!B.golf || !B.golf.startRound) { toast('Golf is not installed'); return; }
+    if (!B.golf.ready) { toast('The golf course is still loading'); return; }
     if (!wallet.pay(price)) return;
     B.golf.startRound(mode === 'range' ? { mode: 'range', clubs: clubSet() } : { holes, mode: shop.mode === 'match' ? 'match' : 'stroke', clubs: clubSet() });
     B.game.closePanel(); roundWas = true;
@@ -260,20 +268,23 @@
 
   // ------------------------------------------------------------------ input
   addEventListener('keydown', (e) => {
-    if (!built || B.game.mode !== 'drive' || B.game.panel || (e.target && e.target.tagName === 'INPUT')) return;
+    if (!built || B.game.mode !== 'drive' || B.game.panel || B.game.photoMode || (e.target && e.target.tagName === 'INPUT')) return;
     const c = e.code;
     if (c === 'KeyE') { if (!e.repeat && (onFoot ? interact() : exit())) { e.preventDefault(); e.stopImmediatePropagation(); } else if (onFoot) e.stopImmediatePropagation(); return; }
     if (!onFoot) return;
     if (MOVE[c]) { keys.add(c); e.preventDefault(); }
     else if (c === 'KeyP') e.stopImmediatePropagation();      // photo mode orbits the car and fights the chase camera
-    else if (c === 'KeyC' && !e.repeat) { pl.mode = (pl.mode + 1) % 2; }
+    else if (c === 'KeyC') {
+      if (!e.repeat) pl.mode = (pl.mode + 1) % 2;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    }
   }, true);
   addEventListener('keyup', (e) => keys.delete(e.code), true);
-  addEventListener('blur', () => { keys.clear(); touch.f = touch.b = touch.l = touch.r = touch.run = 0; });
+  addEventListener('blur', () => { keys.clear(); touch.f = touch.b = touch.l = touch.r = touch.run = 0; drag = null; });
   const dz = (v) => (Math.abs(v) < 0.12 ? 0 : v);
   function readPad(dt) {        // ponytail: the browser's standard layout only (X 2, Y 3, RT 7, sticks 0-3); read game.js's captured padMap (bd.padMap) to honour custom layouts
-    const pads = navigator.getGamepads ? navigator.getGamepads() : null; let gp = null;
-    if (pads) for (let i = 0; i < pads.length; i++) { const g = pads[i]; if (g && g.connected && g.buttons.length >= 4) { gp = g; break; } }
+    const gp = B.game.getGamepad();
     pad.ix = pad.iy = pad.run = 0; if (!gp) { pad.xWas = pad.yWas = false; return; }
     pad.ix = -dz(gp.axes[0] || 0); pad.iy = -dz(gp.axes[1] || 0); pad.run = gp.buttons[7] && (gp.buttons[7].value > 0.5 || gp.buttons[7].pressed) ? 1 : 0;
     const bx = !!(gp.buttons[2] && gp.buttons[2].pressed), by = !!(gp.buttons[3] && gp.buttons[3].pressed);
@@ -284,9 +295,10 @@
   }
   function pointers() {
     const view = $('view');
-    view.addEventListener('pointerdown', (e) => { if (onFoot && !(B.golf && B.golf.camActive) && B.game.mode === 'drive' && !B.game.panel) drag = { x: e.clientX, y: e.clientY, id: e.pointerId }; });
-    view.addEventListener('pointermove', (e) => { if (!drag || e.pointerId !== drag.id) return; pl.yaw -= (e.clientX - drag.x) * 0.006; pl.pitch = clamp(pl.pitch + (e.clientY - drag.y) * 0.004, 0.05, 1.1); drag.x = e.clientX; drag.y = e.clientY; pl.hold = 2; });
-    const end = (e) => { if (drag && e.pointerId === drag.id) drag = null; }; view.addEventListener('pointerup', end); view.addEventListener('pointercancel', end);
+    const canLook = () => onFoot && !B.golf?.camActive && B.game.mode === 'drive' && !B.game.panel && !B.game.photoMode;
+    view.addEventListener('pointerdown', (e) => { if (canLook()) drag = { x: e.clientX, y: e.clientY, id: e.pointerId }; });
+    view.addEventListener('pointermove', (e) => { if (!drag || e.pointerId !== drag.id || !canLook()) return; pl.yaw -= (e.clientX - drag.x) * 0.006; pl.pitch = clamp(pl.pitch + (e.clientY - drag.y) * 0.004, 0.05, 1.1); drag.x = e.clientX; drag.y = e.clientY; pl.hold = 2; });
+    const end = (e) => { if (drag && e.pointerId === drag.id) drag = null; }; addEventListener('pointerup', end); addEventListener('pointercancel', end);
   }
 
   // ------------------------------------------------------------------ per frame
@@ -298,7 +310,7 @@
     hit.depth = 0; vehicleHit(B.game.car, nx, -ny, 0.32); if (hit.depth > 0) { nx += hit.nx * hit.depth; ny -= hit.nz * hit.depth; h = hit; }      // the car we got out of
     if (GW && GW.collide && GW.collide(nx, ny, 0.32) && !h) return false;
     if (W.surface(nx, -ny) === 3 && !ditch(nx, ny)) return false;
-    if ((Math.abs(nx) > W.HALF || Math.abs(ny) > W.HALF) && !(W.inCorridor && W.inCorridor(nx, -ny))) return false;
+    if (!inBounds(nx, ny)) return false;
     pl.x = nx; pl.y = ny; return true;
   }
   function walk(dt) {
@@ -373,8 +385,6 @@
       doorStub = [car.x + 10, car.y - 4]; const h = W.heightXZ(doorStub[0], -doorStub[1]), m = std(0xf6ead3, 0.8), red = std(0xc8202b, 0.8);
       for (const q of [box(m, 0.2, 2.2, 0.2, -0.7, 1.1, 0), box(m, 0.2, 2.2, 0.2, 0.7, 1.1, 0), box(red, 1.8, 0.3, 0.3, 0, 2.35, 0)]) { q.position.x += doorStub[0]; q.position.y += h; q.position.z += -doorStub[1]; scene.add(q); }
     }
-    // the car is frozen while nobody is in it (game.js steps P.step on the live car each frame)
-    const step0 = P.step; P.step = function (c, inp, dt, env) { if (onFoot && c === B.game.car) return; return step0(c, inp, dt, env); };
     B.game.on('frame', (dt, driving) => { try { update(dt, driving); } catch (e) { if (!errOnce) { errOnce = true; console.error('player', e); } } });
     if (B.golf && B.golf.setClubs) B.golf.setClubs(clubSet());
     built = true;

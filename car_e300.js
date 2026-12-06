@@ -473,7 +473,7 @@
   // above 1 so they still read as red / amber lenses by day (0.07 x 5 = 0.35) and saturate at night; a separate material if that ever clips oddly
   const TB = [5, 0.16, 0.1];
   function parts(bl, info) {
-    const { paint, trim, gloss, chrome, house, lamp, lampN, brake, under, inter, plate, screen, mesh } = bl;
+    const { paint, trim, gloss, chrome, house, lamp, lampN, brake, under, inter, interWheel, plate, screen, mesh } = bl;
     // ---- wheel wells: dark liner from just inside the arch lip to the inner wall, a painted return at the lip ----
     for (const poly of [OL.archF, OL.archR]) {
       const arc = archArc(poly), cx = (arc[0][0] + arc[arc.length - 1][0]) / 2, cy = 0.33, [o, io] = mark(under), [o2, io2] = mark(paint);
@@ -616,9 +616,9 @@
       C(0.035); box(-1.39, 1.3, 0, 0.02, 0.065, 0.26); box(-1.36, 1.34, 0, 0.02, 0.06, 0.02);  // rear-view mirror
       // steering wheel (left-hand drive): rim, three spokes, plain hub
       const wm = M4(-1.37, 0.93, -0.37, 0, 0, -1.12), wq = new T.Matrix4();
-      C(0.03); inter.add(new T.TorusGeometry(0.183, 0.017, 8, 40).rotateY(PI / 2), wm);
-      for (const a of [0, PI, -PI / 2]) { wq.copy(wm).multiply(M4(0, Math.sin(a) * 0.1, Math.cos(a) * 0.1, a, 0, 0)); C(0.22); inter.add(new T.BoxGeometry(0.016, 0.034, 0.15), wq); }
-      wq.copy(wm); C(0.035); inter.add(new T.CylinderGeometry(0.065, 0.07, 0.04, 24).rotateZ(PI / 2), wq); box(-1.2, 0.86, -0.37, 0.3, 0.07, 0.08, -0.45);
+      interWheel.col = [0.018, 0.018, 0.019]; interWheel.add(new T.TorusGeometry(0.183, 0.017, 8, 40).rotateY(PI / 2), wm);
+      for (const a of [0, PI, -PI / 2]) { wq.copy(wm).multiply(M4(0, Math.sin(a) * 0.1, Math.cos(a) * 0.1, a, 0, 0)); interWheel.col = [0.132, 0.132, 0.139]; interWheel.add(new T.BoxGeometry(0.016, 0.034, 0.15), wq); }
+      wq.copy(wm); interWheel.col = [0.021, 0.021, 0.022]; interWheel.add(new T.CylinderGeometry(0.065, 0.07, 0.04, 24).rotateZ(PI / 2), wq); box(-1.2, 0.86, -0.37, 0.3, 0.07, 0.08, -0.45);
       // twin 12.3-inch screens under one glass on the driver's side, faint display glow (no lettering)
       const sm = M4(-1.085, 0.985, -0.39, 0, 0, -0.26); screen.add(new T.BoxGeometry(0.012, 0.125, 0.66), sm);
       lamp.col = [0.03, 0.08, 0.17]; for (const z of [-0.6, -0.47]) lamp.add(new T.RingGeometry(0.036, 0.04, 28).rotateY(-PI / 2), new T.Matrix4().copy(sm).multiply(M4(-0.0065, 0, z + 0.39)));
@@ -696,13 +696,13 @@
   }
 
   // ================================================================ geometry (built once) ================================================================
-  const BODY_KEYS = ['paint', 'under', 'trim', 'gloss', 'chrome', 'glass', 'roofglass', 'hlens', 'tlens', 'refl', 'liner', 'inter', 'house', 'lamp', 'lampN', 'brake', 'plate', 'screen', 'mesh'];
+  const BODY_KEYS = ['paint', 'under', 'trim', 'gloss', 'chrome', 'glass', 'roofglass', 'hlens', 'tlens', 'refl', 'liner', 'inter', 'interWheel', 'house', 'lamp', 'lampN', 'brake', 'plate', 'screen', 'mesh'];
   let CACHE = null;
   function geometry(s) {
     const key = [s.a, s.R, s.track].join();
     if (CACHE && CACHE.key === key) return CACHE;
     const t0 = (typeof performance !== 'undefined' ? performance : Date).now(), info = {};
-    const bl = {}; for (const k of BODY_KEYS) bl[k] = new Bld(k === 'paint' || k === 'inter' || k === 'lamp' || k === 'lampN' || k === 'house', k === 'mesh');
+    const bl = {}; for (const k of BODY_KEYS) bl[k] = new Bld(k === 'paint' || k === 'inter' || k === 'interWheel' || k === 'lamp' || k === 'lampN' || k === 'house', k === 'mesh');
     buildSkin(bl, info); parts(bl, info);
     const body = {}; for (const k of BODY_KEYS) if (bl[k].i.length) body[k] = bl[k].geo();
     // 245/40 R19 front, 275/35 R19 rear on 8.5J / 9.5J rims (visual widths kept a touch inside the body side)
@@ -765,10 +765,16 @@
   }
 
   // ================================================================ build ================================================================
-  function build(s) {
+  function build(s, driver) {
     const G = geometry(s), M = materials(s), g = new T.Group(), body = new T.Group();
     body.position.set(s.a, s.R - 0.33, 0); g.add(body);
-    for (const k in G.body) { const m = new T.Mesh(G.body[k], B.e300Normals ? new T.MeshNormalMaterial({ side: T.DoubleSide }) : M[k]); m.castShadow = k === 'paint' || k === 'trim' || k === 'gloss'; body.add(m); }
+    const hiddenInside = [];
+    for (const k in G.body) {
+      if (driver && k === 'interWheel') continue;
+      const m = new T.Mesh(G.body[k], B.e300Normals ? new T.MeshNormalMaterial({ side: T.DoubleSide }) : M[k === 'interWheel' ? 'inter' : k]);
+      m.castShadow = k === 'paint' || k === 'trim' || k === 'gloss'; body.add(m);
+      if (k === 'glass') hiddenInside.push(m);
+    }
     const wheels = [], steer = [];
     // FL, FR, RL, RR (left is -Z); the tyre's outer face stays just inside the arch lip
     for (let r = 0; r < 2; r++) for (const sd of [-1, 1]) {
@@ -780,9 +786,10 @@
     }
     let beam = null; const setLights = (on, beams) => { if (beams && !beam && B.headBeam) beam = B.headBeam(g, s.a + XN); if (beam) beam.visible = !!beams; M.lampN.color.setScalar(on ? 1 : 0.07); for (const k of ['paint', 'glass', 'roofglass', 'chrome', 'gloss', 'trim', 'rim', 'hlens', 'tlens', 'house']) M[k].envMapIntensity = M[k].userData.e * (on ? 0.35 : 1); };
     setLights(false);
-    return { group: g, wheels, steer, brake: M.brake, setLights, noseX: s.a + XN, tailX: s.a + XT };
+    const cockpit = driver ? B.makeCockpit(g, { mount: new T.Vector3(-1.37, 0.93, -0.37).add(body.position), eyeY: body.position.y + 1.205, hiddenInside }) : null;
+    return { group: g, wheels, steer, brake: M.brake, setLights, noseX: s.a + XN, tailX: s.a + XT, cockpit };
   }
-  B.buildCar = function (s) { return s && s.id === 'e300' ? build(s) : prevBuild(s); };
+  B.buildCar = function (s, driver) { return s && s.id === 'e300' ? build(s, driver) : prevBuild(s, driver); };
   B.e300Info = () => CACHE && CACHE.info;      // build statistics for the tools
   // warm the geometry cache while the page is idle (about 0.3 s of work), so picking the car in the garage does not hitch
   if (typeof requestIdleCallback === 'function' && window.DriftPhysics) requestIdleCallback(() => {

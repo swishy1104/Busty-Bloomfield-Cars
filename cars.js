@@ -11,7 +11,7 @@
    ponytail: the skin has 5 rows across the hood and one optional shoulder crease, so hood bulges, bonnet creases and sculpted
    door lines are not modelled (likeness is profile, window outline and graphics); add rows 10-14 and a crease list to go further.
    Public surface:
-     BD.buildCar(spec) -> { group, wheels[FL,FR,RL,RR], steer[L,R], brake (MeshBasicMaterial), setLights(on, beams), noseX, tailX }
+     BD.buildCar(spec, driver) -> { group, wheels[FL,FR,RL,RR], steer[L,R], brake (MeshBasicMaterial), setLights(on, beams), noseX, tailX, cockpit }
        local frame +X forward, +Y up, +Z right, origin = centre of gravity on the ground. Body paint is the only material whose
        colour equals lin(spec.color). setLights(true) gives the night look: head, tail and marker lamps lit and the (daytime)
        environment reflections turned down; setLights(false) restores the day look. Nothing per frame. setLights(true, true) (the
@@ -433,7 +433,7 @@
   }
 
   /** Build the mesh for a car spec (the resolved spec from DriftPhysics.makeCar). */
-  B.buildCar = function (s) {
+  B.buildCar = function (s, driver = false) {
     const c = prep(s), S = c.S, NS = S.length, g = new T.Group(), bl = {}, b = (k) => bl[k] || (bl[k] = Object.assign(new Bld(), k[0] === 'p' ? { col: W1 } : null)), sm = shared(), ao = [0, 0, 0];
     const X = new Float32Array(NS * NR), Y = new Float32Array(NS * NR), Z = new Float32Array(NS * NR), N = new Float32Array(NS * NR * 3), tz = new Float32Array(NR), ty = new Float32Array(NR), inA = new Uint8Array(NS), cab = new Uint8Array(NS), LW = [0, 0.5, 1, 1, 0.5];
     // skin vertices; rows 15-19 lean forward towards the rear edge of the side glass so that edge follows the pillar
@@ -596,12 +596,11 @@
     const wz = c.W2 - 0.08, da = S[i0], de = S[i1], ya = belt(da), ye = belt(de);
     D.quad(D.v(xs(da), yf, -wz), D.v(xs(da), yf, wz), D.v(xs(de), yf, wz), D.v(xs(de), yf, -wz));
     D.quad(D.v(xs(da), yf, -wz), D.v(xs(da), yf, wz), D.v(xs(da), ya, wz), D.v(xs(da), ya, -wz)); D.quad(D.v(xs(de), yf, -wz), D.v(xs(de), yf, wz), D.v(xs(de), ye, wz), D.v(xs(de), ye, -wz));
-    // ponytail: the interior is a silhouette (boxes for dash and seats behind tinted glass), not a modelled cabin; replace if an in-car camera is added
     D.col = [0.016, 0.016, 0.018]; D.box(xs(c.dc + 0.3), ya - 0.06, 0, 0.56, 0.2, 2 * wz - 0.1);                       // dash
-    D.col = [0.004, 0.004, 0.004]; D.add(new T.TorusGeometry(0.175, 0.017, 5, 14), xs(c.dc + 0.66), ya + 0.02, -zs, -0.42, 1, PI / 2);   // steering wheel
+    if (!driver) { D.col = [0.004, 0.004, 0.004]; D.add(new T.TorusGeometry(0.175, 0.017, 5, 14), xs(c.dc + 0.66), ya + 0.02, -zs, -0.42, 1, PI / 2); }
     const yh = (d) => Math.min(belt(d) + 0.3, c.ft(d) - 0.17);        // headrest centre: below the roof
-    const seat = (d, z, wd) => { const h = yh(d); D.col = [0.03, 0.03, 0.034]; D.box(xs(d - 0.24), yf + 0.14, z, 0.5, 0.16, wd); D.box(xs(d + 0.04), (yf + h) / 2, z, 0.12, h - yf - 0.1, wd, 0.2); D.box(xs(d + 0.1), h, z, 0.09, 0.17, Math.min(wd, 0.26), 0.1); };
-    const df = c.dc + 1.2; seat(df, -zs, 0.48); seat(df, zs, 0.48);
+    const seat = (d, z, wd, mesh = D) => { const h = yh(d); mesh.col = [0.03, 0.03, 0.034]; mesh.box(xs(d - 0.24), yf + 0.14, z, 0.5, 0.16, wd); mesh.box(xs(d + 0.04), (yf + h) / 2, z, 0.12, h - yf - 0.1, wd, 0.2); mesh.box(xs(d + 0.1), h, z, 0.09, 0.17, Math.min(wd, 0.26), 0.1); };
+    const df = c.dc + 1.2; seat(df, -zs, 0.48, driver ? b('driverSeat') : D); seat(df, zs, 0.48);
     if (c.seats > 2) { const dr = Math.min(df + 0.88, c.db - 0.42), h = yh(dr) - 0.04; D.col = [0.03, 0.03, 0.034]; D.box(xs(dr + 0.04), (yf + h) / 2, 0, 0.12, h - yf - 0.1, 2 * wz - 0.2, 0.25); for (const z of [-zs, zs]) D.box(xs(dr + 0.1), h, z, 0.09, 0.16, 0.24, 0.15); D.quad(D.v(xs(dr + 0.1), ye - 0.03, -wz), D.v(xs(dr + 0.1), ye - 0.03, wz), D.v(xs(de), ye - 0.03, wz), D.v(xs(de), ye - 0.03, -wz)); }
     D.col = [0.005, 0.005, 0.005];
     for (const a of c.ax) for (const sd of [1, -1]) {
@@ -623,7 +622,7 @@
     const p = c.pm, paint = pbr({ color: lin(s.color), metalness: p.m, roughness: p.r, clearcoat: 1, clearcoatRoughness: 0.05, side: T.DoubleSide, vertexColors: true }, p.e || 1.4);
     paint.onBeforeCompile = paintFix;
     const brake = new T.MeshBasicMaterial(Object.assign({ color: 0x6a0a0a }, sm.po2)), lampM = new T.MeshBasicMaterial(Object.assign({ vertexColors: true }, sm.po2));
-    const mats = { paint, glass: sm.glass, trim: sm.trim, dark: sm.dark, chrome: sm.chrome, dchrome: sm.dchrome, brake, lamps: lampM };
+    const mats = { paint, glass: sm.glass, trim: sm.trim, dark: sm.dark, driverSeat: sm.dark, chrome: sm.chrome, dchrome: sm.dchrome, brake, lamps: lampM };
     if (c.p2) mats.paint2 = pbr(Object.assign({ color: lin(c.p2.color), roughness: c.p2.r, side: T.DoubleSide, vertexColors: true }, c.p2.cc ? { clearcoat: 1, clearcoatRoughness: 0.05 } : {}), 0.8);
     if (c.p2 && c.p2.cc) mats.paint2.onBeforeCompile = paintFix;
     if (bl.decal) mats.decal = splashDecal();
@@ -631,8 +630,10 @@
     if (bl.decal2) mats.decal2 = new T.MeshLambertMaterial(Object.assign({ map: policeMap(), transparent: true, depthWrite: false }, sm.po));
     paint.metalness = Math.max(paint.metalness, 0.4);      // less diffuse: saturated paint (red, orange) otherwise washes out to pastel under the game's sun and tone mapping
     let lamps = null, day = null, night = null;
+    const hiddenInside = [];
     for (const k in bl) {
       const geo = bl[k].geo(), m = new T.Mesh(geo, mats[k]); m.castShadow = k === 'paint' || k === 'paint2' || k === 'trim'; g.add(m);
+      if (k === 'glass' || k === 'driverSeat') hiddenInside.push(m);
       if (k === 'lamps') { lamps = geo; day = geo.attributes.color; night = new T.Float32BufferAttribute(bl[k].c2, 3); }
     }
     // wheels: FL, FR, RL, RR (left is -Z); the tyre is kept inside the body side
@@ -654,7 +655,11 @@
       if (beams && !beam) beam = headBeam(g, c.x0);
       if (beam) beam.visible = !!beams;
     };
-    return { group: g, wheels, steer, brake, setLights, noseX: c.x0, tailX: c.x0 - c.L };
+    const cockpit = driver ? B.makeCockpit(g, {
+      mount: new T.Vector3(xs(c.dc + 0.66), ya + 0.02, -zs),
+      eyeY: Math.min(ya + 0.295, c.ft(c.dc + 1.24) - 0.105), hiddenInside, gauges: true,
+    }) : null;
+    return { group: g, wheels, steer, brake, setLights, noseX: c.x0, tailX: c.x0 - c.L, cockpit };
   };
 
   let washTex = null;

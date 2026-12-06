@@ -182,6 +182,7 @@
 
   // ------------------------------------------------------------------ state
   let W, scene, C, GW, G, el = null, built = false, errOnce = false, lateReg = false, hudT = 0, pvDirty = true, gridHole = -1, acc = 0, holdT = 0, camOwned = false, aimWas = false, camMode = 0, lastTarget = null;
+  let finalTotals = null;
   const R = { on: false, mode: 'stroke', holesN: 18, holeIdx: 0, hole: null, stroke: 0, card: [], opp: [], par: 0, phase: 'off', club: 0, aim: 0, traj: 0, power: 1, err: 0, putt: false, wind: { spd: 0, dir: 0 }, ball: [0, 0], set: 'rental', clubs: CLUBS.map((c) => c.id), t: 0, prev: [0, 0, 0], lieF: 1, msg: '', shotDir: 0, pen: 0, last: { carry: 0, total: 0 }, done: false };
   const M = { v: 0 }, cam = [0, 0, 0, 0, 0, 0, 55], fl = { yaw: 0, pitch: 0.22, dist: 6 }, cp = { x: 0, y: 0, h: 0, ok: false }, held = new Set(), padPrev = new Uint8Array(16), tmp = { x: 0, y: 0 };
   const padMap = { KeyA: 'ArrowLeft', KeyD: 'ArrowRight', KeyW: 'ArrowUp', KeyS: 'ArrowDown' };
@@ -196,6 +197,7 @@
 
   // ------------------------------------------------------------------ round flow
   function startRound(o) {
+    if (!built) return false;
     o = o || {}; if (R.on) endRound(true);
     R.mode = o.mode === 'range' || o.mode === 'match' ? o.mode : 'stroke'; R.holesN = R.mode === 'range' ? 0 : Math.min(C.holes.length, o.holes === 9 ? 9 : 18);
     if (o.clubs) setClubs(o.clubs);
@@ -203,7 +205,7 @@
     document.getElementById('hud').classList.add('golf'); el.root.hidden = false;
     if (R.mode === 'range') { R.hole = { n: 0, par: 0, yards: 0, pin: C.range.tee, path: [C.range.tee] }; placeBall(C.range.tee[0], C.range.tee[1]); R.stroke = 0; R.phase = 'walk'; R.putt = false; selClub(0); const ym = C.range.yardMarkers, far = ym && ym.length ? ym[ym.length - 1] : null; R.hole.aim = far ? aimAt(far) : 0; R.aim = R.hole.aim; pvDirty = true; toast('Practice range: hit away'); }
     else startHole(0);
-    camMode = 0; cp.ok = false; save();
+    camMode = 0; cp.ok = false; save(); return true;
   }
   function startHole(i) {
     R.holeIdx = i; R.hole = C.holes[i]; R.stroke = 0; R.putt = false; R.traj = 0; R.pen = 0; if (el) el.drop.hidden = true;
@@ -211,11 +213,12 @@
     if (GW.flag) GW.flag(R.hole.n, true);
     toast('Hole ' + R.hole.n + ' · Par ' + R.hole.par + ' · ' + R.hole.yards + ' yd'); M.v = 0; cp.ok = false; pvDirty = true;
   }
-  function placeBall(x, y) { b.x = x; b.y = y; b.h = GW.heightAt(x, y) + PHYS.R; b.vx = b.vy = b.vh = 0; b.mode = 2; b.surf = GW.surfaceAt(x, y); R.ball[0] = x; R.ball[1] = y; }
+  function placeBall(x, y) { b.x = x; b.y = y; b.h = GW.heightAt(x, y) + PHYS.R; b.vx = b.vy = b.vh = 0; b.mode = 2; b.surf = GW.surfaceAt(x, y); R.ball[0] = x; R.ball[1] = y; G.ball.visible = R.on; }
   function endRound(quiet) {
-    R.on = false; R.phase = 'off'; R.done = false; store.set('round', null); B.golf.saved = null; held.clear();
-    if (el) { el.root.hidden = true; el.meter.classList.remove('on'); el.drop.hidden = true; document.getElementById('hud').classList.remove('golf'); }
-    if (G) { G.pv.visible = G.trail.visible = G.mark.visible = G.grid.visible = false; }
+    R.on = false; R.phase = 'off'; R.done = false; finalTotals = null; store.set('round', null); B.golf.saved = null; held.clear();
+    aimWas = false;
+    if (el) { el.root.hidden = true; el.meter.classList.remove('on'); el.drop.hidden = true; document.getElementById('hud').classList.remove('golf', 'golfAim'); }
+    if (G) { G.ball.visible = G.pv.visible = G.trail.visible = G.mark.visible = G.grid.visible = false; }
     releaseCam(); if (!quiet) toast('Round over');
   }
   function setClubs(list) {
@@ -225,7 +228,7 @@
   }
   function nextHole() { if (R.holeIdx + 1 >= R.holesN) finishRound(); else startHole(R.holeIdx + 1); save(); }
   function finishRound() {
-    const t = totals(), rounds = store.get('rounds', []); rounds.push({ d: Date.now(), holes: R.holesN, gross: t.gross, par: t.par, net: t.net, mode: R.mode, course: C.name }); store.set('rounds', rounds.slice(-30));
+    const t = finalTotals = totals(), rounds = store.get('rounds', []); rounds.push({ d: Date.now(), holes: R.holesN, gross: t.gross, par: t.par, net: t.net, mode: R.mode, course: C.name }); store.set('rounds', rounds.slice(-30));
     R.phase = 'done'; R.done = true; store.set('round', null); B.golf.saved = null; releaseCam(); snd(660, 0.12, 0.3); setTimeout(() => snd(990, 0.25, 0.3), 140);
     openCard();
   }
@@ -234,13 +237,29 @@
     const hc = handicap(), net = gross - Math.round(hc * R.holesN / 18); return { gross, par, net, hc, opp, up, toPar: gross - par };
   }
   function handicap() { const rs = store.get('rounds', []).filter((r) => r.mode !== 'range' && r.holes).slice(-5); if (!rs.length) return 0; let s = 0; for (const r of rs) s += (r.gross - r.par) * 18 / r.holes; return clamp(s / rs.length * 0.96, 0, 36); }
-  function save() { if (!R.on || R.mode === 'range' || R.done) return; const o = { mode: R.mode, holesN: R.holesN, holeIdx: R.holeIdx, stroke: R.stroke, card: R.card.slice(), opp: R.opp.slice(), ball: [b.x, b.y], wind: [R.wind.spd, R.wind.dir], set: R.set, clubs: R.clubs, prev: R.prev.slice(), t: R.t }; store.set('round', o); B.golf.saved = o; }
+  function save() {
+    if (!R.on || R.mode === 'range' || R.done) return;
+    const o = { mode: R.mode, holesN: R.holesN, holeIdx: R.holeIdx, stroke: R.stroke, card: R.card.slice(), opp: R.opp.slice(), ball: [b.x, b.y], wind: [R.wind.spd, R.wind.dir], set: R.set, clubs: R.clubs, prev: R.prev.slice(), t: R.t, pen: R.pen };
+    if (R.phase === 'drop') o.drop = [b.dryX, b.dryY];
+    store.set('round', o); B.golf.saved = o;
+  }
   function resume() {
-    const o = B.golf.saved; if (!o || !C.holes[o.holeIdx]) return false; if (R.on) endRound(true);
+    const o = B.golf.saved; if (!built || !o || !C.holes[o.holeIdx]) return false; if (R.on) endRound(true);
     R.mode = o.mode; R.holesN = o.holesN; R.card.length = 0; R.card.push(...o.card); R.opp.length = 0; R.opp.push(...(o.opp || [])); R.wind.spd = o.wind[0]; R.wind.dir = o.wind[1]; R.set = o.set; if (o.clubs) R.clubs = o.clubs; R.t = o.t || 0; R.on = true; R.done = false;
     document.getElementById('hud').classList.add('golf'); el.root.hidden = false; buildClubRow();
-    startHole(o.holeIdx); R.stroke = o.stroke; placeBall(o.ball[0], o.ball[1]); R.prev[0] = o.prev[0]; R.prev[1] = o.prev[1]; R.prev[2] = o.prev[2]; autoClub(); aimDefault(); R.aim = aimAt(lastTarget); pvDirty = true;
-    toast('Round resumed: hole ' + R.hole.n); return true;
+    if (Number.isFinite(R.card[o.holeIdx])) {
+      R.holeIdx = o.holeIdx;
+      R.hole = C.holes[o.holeIdx];
+      R.pen = o.pen || 0;
+      nextHole();
+      return true;
+    }
+    startHole(o.holeIdx); R.stroke = o.stroke; R.pen = o.pen || 0; placeBall(o.ball[0], o.ball[1]); R.prev[0] = o.prev[0]; R.prev[1] = o.prev[1]; R.prev[2] = o.prev[2]; autoClub(); aimDefault(); R.aim = aimAt(lastTarget); pvDirty = true;
+    if (o.drop) {
+      [b.dryX, b.dryY] = o.drop.map((v) => v ?? NaN);
+      showDrop();
+    }
+    save(); toast('Round resumed: hole ' + R.hole.n); return true;
   }
 
   // ------------------------------------------------------------------ aiming, clubs, the shot
@@ -295,8 +314,8 @@
     if (R.mode === 'range') { R.msg = 'Carry ' + Math.round(b.carry * YD) + ' yd · Total ' + Math.round(R.last.total * YD) + ' yd'; toast(R.msg); R.phase = 'holed'; holdT = 2.2; return; }
     if (m === 4) { holed(); return; }
     if (m === 3) {
-      R.stroke++; R.pen++; R.phase = 'drop'; snd(90, 0.2, 0.3); toast('Water: +1 penalty'); el.drop.hidden = false;
-      const okDry = !Number.isNaN(b.dryX) && GW.surfaceAt(b.dryX, b.dryY) !== 'water'; el.dropA.disabled = !okDry; return;
+      R.stroke++; R.pen++; snd(90, 0.2, 0.3); toast('Water: +1 penalty');
+      showDrop(); save(); return;
     }
     const surf = GW.surfaceAt(b.x, b.y);
     if (surf === 'oob') { R.stroke++; R.pen++; toast('Out of bounds: stroke and distance'); snd(120, 0.2, 0.3); placeBall(R.prev[0], R.prev[1]); rest(); return; }
@@ -310,6 +329,10 @@
     if (which === 0 && !el.dropA.disabled) { const p = pin(), d = hyp(p[0] - b.dryX, p[1] - b.dryY) || 1; placeBall(b.dryX + (b.dryX - p[0]) / d * 2, b.dryY + (b.dryY - p[1]) / d * 2); if (GW.surfaceAt(b.x, b.y) === 'water') placeBall(R.prev[0], R.prev[1]); }
     else placeBall(R.prev[0], R.prev[1]);
     rest();
+  }
+  function showDrop() {
+    R.phase = 'drop'; el.drop.hidden = false;
+    el.dropA.disabled = !Number.isFinite(b.dryX) || !Number.isFinite(b.dryY) || GW.surfaceAt(b.dryX, b.dryY) === 'water';
   }
   const NAMES = { '-3': 'Albatross!', '-2': 'Eagle!', '-1': 'Birdie!', 0: 'Par', 1: 'Bogey', 2: 'Double bogey' };
   function holed() {
@@ -419,8 +442,7 @@
     if ((hudT -= dt) <= 0) { hudT = 0.1; refreshHud(); }
   }
   function readPad(dt) {
-    const pads = navigator.getGamepads ? navigator.getGamepads() : null; if (!pads) return; let gp = null;
-    for (let i = 0; i < pads.length; i++) if (pads[i] && pads[i].connected && pads[i].buttons.length >= 6) { gp = pads[i]; break; }
+    const gp = B.game.getGamepad(6);
     if (!gp) return;
     const aiming = R.phase === 'address' || R.phase === 'power' || R.phase === 'acc';
     for (let i = 0; i < 16; i++) { const q = gp.buttons[i], p = q && (q.pressed || q.value > 0.6) ? 1 : 0, hit = p && !padPrev[i]; padPrev[i] = p; if (!hit) continue;
@@ -495,10 +517,10 @@ body:not(.touch) #gBtns .pad:not(#gSwing){display:none} body:not(.touch) #gSwing
     B.game.addMenuButton('Golf', openCard);
     // free-look: drag on the canvas while aiming, wheel to zoom
     const view = document.getElementById('view'); let drag = null;
-    view.addEventListener('pointerdown', (e) => { if (R.on && (R.phase === 'address' || R.phase === 'power' || R.phase === 'acc' || (R.phase === 'walk' && !B.player))) drag = { x: e.clientX, y: e.clientY, moved: false }; });
-    addEventListener('pointermove', (e) => { if (!drag) return; const dx = e.clientX - drag.x, dy = e.clientY - drag.y; if (!drag.moved && Math.abs(dx) + Math.abs(dy) < 4) return; if (!drag.moved) { drag.moved = true; if (camMode !== 1) cycleCam(); camMode = 1; } fl.yaw -= dx * 0.006; fl.pitch = clamp(fl.pitch + dy * 0.004, -0.1, 1.2); drag.x = e.clientX; drag.y = e.clientY; });
+    view.addEventListener('pointerdown', (e) => { if (!B.game.photoMode && !B.game.panel && R.on && (R.phase === 'address' || R.phase === 'power' || R.phase === 'acc' || (R.phase === 'walk' && !B.player))) drag = { x: e.clientX, y: e.clientY, moved: false }; });
+    addEventListener('pointermove', (e) => { if (!drag || !R.on || B.game.photoMode || B.game.panel) return; const dx = e.clientX - drag.x, dy = e.clientY - drag.y; if (!drag.moved && Math.abs(dx) + Math.abs(dy) < 4) return; if (!drag.moved) { drag.moved = true; if (camMode !== 1) cycleCam(); camMode = 1; } fl.yaw -= dx * 0.006; fl.pitch = clamp(fl.pitch + dy * 0.004, -0.1, 1.2); drag.x = e.clientX; drag.y = e.clientY; });
     addEventListener('pointerup', () => { drag = null; }); addEventListener('pointercancel', () => { drag = null; });
-    view.addEventListener('wheel', (e) => { if (R.on && camMode === 1) fl.dist = clamp(fl.dist * (e.deltaY > 0 ? 1.1 : 0.9), 1.5, 40); }, { passive: true });
+    view.addEventListener('wheel', (e) => { if (!B.game.photoMode && !B.game.panel && R.on && camMode === 1) fl.dist = clamp(fl.dist * (e.deltaY > 0 ? 1.1 : 0.9), 1.5, 40); }, { passive: true });
   }
   function buildClubRow() { el.clubs.textContent = ''; CLUBS.forEach((c, i) => { const bt = document.createElement('button'); bt.textContent = c.id; bt.dataset.i = i; bt.title = c.name + (c.carry ? ' · ' + Math.round(c.carry * YD) + ' yd' : ''); bt.disabled = !R.clubs.includes(c.id); bt.classList.toggle('on', i === R.club); bt.onclick = () => { if (R.phase === 'walk' || R.phase === 'address') selClub(i); }; el.clubs.appendChild(bt); }); }
   const toast = (m) => { if (B.game) B.game.toast(m); };
@@ -525,7 +547,7 @@ body:not(.touch) #gBtns .pad:not(#gSwing){display:none} body:not(.touch) #gSwing
     el.msg.textContent = m;
   }
   function openCard() {
-    const t = totals(), hc = handicap();
+    const t = R.done ? finalTotals : totals(), hc = t.hc;
     if (R.on && R.mode !== 'range') {
       const half = R.holesN > 9 ? 2 : 1; let html = '<p class="fine">' + C.name + ' · ' + (R.mode === 'match' ? 'Match play vs the computer · ' + matchText() : 'Stroke play') + ' · wind ' + Math.round(R.wind.spd * 2.237) + ' mph</p>';
       for (let hf = 0; hf < half; hf++) { const a = hf * 9, n = Math.min(9, R.holesN - a); const L = (lbl, f, cls) => { let s = '<tr><th>' + lbl + '</th>'; for (let i = a; i < a + n; i++) s += '<td' + (cls ? cls(i) : '') + '>' + f(i) + '</td>'; return s + '</tr>'; };
@@ -544,7 +566,7 @@ body:not(.touch) #gBtns .pad:not(#gSwing){display:none} body:not(.touch) #gSwing
 
   // ------------------------------------------------------------------ keys (capture phase: golf keys never reach the car while a round is on)
   addEventListener('keydown', (e) => {
-    if (!R.on || !B.game || B.game.mode !== 'drive' || B.game.panel || e.code === 'Escape') return;
+    if (!R.on || !B.game || B.game.mode !== 'drive' || B.game.panel || B.game.photoMode || e.code === 'Escape') return;
     if (R.done) { if (e.code === 'KeyM') { e.preventDefault(); e.stopImmediatePropagation(); openCard(); } return; }
     const c = e.code, ph = R.phase, aiming = ph === 'address' || ph === 'power' || ph === 'acc', solo = !B.player; let take = false;
     if (c === 'Space') { if (ph !== 'walk' || near()) { take = true; if (!e.repeat) click(); } }
@@ -567,7 +589,7 @@ body:not(.touch) #gBtns .pad:not(#gSwing){display:none} body:not(.touch) #gSwing
     if (!C.rect) C.rect = { x0: -16160, y0: 440, x1: -15585, y1: 1384 };
     calibrate();
     G = {}; const white = new T.MeshStandardMaterial({ color: 0xffffff, roughness: 0.4 });
-    G.ball = new T.Mesh(new T.SphereGeometry(0.0215 * 2.2, 14, 10), white); G.ball.castShadow = true; scene.add(G.ball);      // bigger than life so it reads on screen
+    G.ball = new T.Mesh(new T.SphereGeometry(0.0215 * 2.2, 14, 10), white); G.ball.castShadow = true; G.ball.visible = false; scene.add(G.ball);      // bigger than life so it reads on screen
     G.pvPos = new Float32Array(PV_N * 3); const pg = new T.BufferGeometry(); pg.setAttribute('position', new T.BufferAttribute(G.pvPos, 3)); pg.setDrawRange(0, 0); G.pv = new T.LineSegments(pg, new T.LineBasicMaterial({ color: lin(0xf2c230), transparent: true, opacity: 0.9, depthTest: false })); G.pv.frustumCulled = false; G.pv.renderOrder = 5; G.pv.visible = false; scene.add(G.pv);
     G.trailPos = new Float32Array(TRAIL_N * 3); G.trailN = 0; const tg = new T.BufferGeometry(); tg.setAttribute('position', new T.BufferAttribute(G.trailPos, 3)); tg.setDrawRange(0, 0); G.trail = new T.Line(tg, new T.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.55 })); G.trail.frustumCulled = false; G.trail.visible = false; scene.add(G.trail);
     G.mark = new T.Mesh(new T.RingGeometry(0.35, 0.5, 24), new T.MeshBasicMaterial({ color: lin(0xf2c230), transparent: true, opacity: 0.85, depthTest: false, side: T.DoubleSide })); G.mark.rotation.x = -Math.PI / 2; G.mark.renderOrder = 5; G.mark.visible = false; scene.add(G.mark);
