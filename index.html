@@ -74,6 +74,9 @@
   #race { background: var(--panel); border-radius: 4px; padding: 5px 14px; text-align: center; box-shadow: inset 0 0 0 1.5px var(--line); white-space: nowrap; }
   #raceTime { font: 700 34px/1 var(--text); font-variant-numeric: tabular-nums; }
   #raceMeta { font-size: 15px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--dim); }
+  #raceSplit { font-size: 16px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .racePace[data-pace="ahead"] { color: #acd3a6; }
+  .racePace[data-pace="behind"] { color: #f5a392; }
   #arrow { position: relative; width: 0; height: 58px; }
   #arrow i { position: absolute; left: -16px; top: 0; width: 32px; height: 32px; background: var(--gold); clip-path: polygon(50% 0, 100% 100%, 50% 72%, 0 100%); filter: drop-shadow(0 2px 3px rgba(0,0,0,.6)); }
   #arrow span { position: absolute; top: 38px; left: -60px; width: 120px; text-align: center; font-weight: 700; font-size: 16px; text-shadow: 0 1px 4px #000; }
@@ -103,11 +106,24 @@
   /* the garage is a showroom: no dimming, and the panel docks to one side so the car stays in view (game.js shifts the camera to match) */
   #shade.clear { background: none; }
   #hud.quiet { visibility: hidden; }
+  #hud.cockpit #tut { top: 88px; bottom: auto !important; }
+  #hud.cockpit #plHint { top: 120px; bottom: auto !important; }
   @media (min-width: 820px) { #pGarage { left: auto; right: 0; transform: translateY(-50%); width: min(480px, 48%); } }
   @media (max-width: 819px) { #pGarage { top: auto; bottom: 0; transform: translateX(-50%); max-height: 56%; } }
+  @media (min-width: 820px) { #pCockpit { left: auto; right: 0; transform: translateY(-50%); width: min(390px, 43%); } }
+  #pCockpit input[type=range] { width: 130px; }
+  #segCamera { flex-wrap: wrap; }
+  #segCamera button { flex: 1 0 auto; padding-inline: 8px; }
   .panel { left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(560px, 100%); max-height: 100%; overflow: auto; background: var(--panel); border-radius: 8px; box-shadow: inset 0 0 0 1.5px var(--line), 0 18px 50px rgba(0,0,0,.5); padding: 18px; display: flex; flex-direction: column; gap: 12px; user-select: text; -webkit-user-select: text; touch-action: pan-y; }
   .panel h2 { margin: 0; font: 26px/1.1 var(--display); letter-spacing: 0.01em; color: var(--cream); text-wrap: balance; }
   .panel p { margin: 0; color: var(--dim); line-height: 1.35; }
+  #finSplits { max-height: min(42vh, 315px); overflow: auto; border: 1px solid var(--line); border-radius: 5px; }
+  #finSplits table { width: 100%; border-collapse: collapse; text-align: right; font-variant-numeric: tabular-nums; }
+  #finSplits th, #finSplits td { padding: 6px 8px; }
+  #finSplits th:first-child { text-align: left; }
+  #finSplits thead th { position: sticky; top: 0; background: #262424; }
+  #finSplits tbody tr:nth-child(odd) { background: rgba(246,234,211,.06); }
+  #finSplits tbody th { font-weight: 600; }
   .head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
   .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
   .list { display: flex; flex-direction: column; gap: 6px; }
@@ -129,6 +145,24 @@
   .seg button.on { background: var(--cream); color: var(--ink); }
   .opt { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
   .opt label { font-weight: 600; font-size: 18px; }
+  .simControl { display: grid; grid-template-columns: minmax(96px, 1fr) minmax(0, 1.4fr) auto auto; align-items: center; gap: 8px; min-height: 36px; }
+  .simControl .fine { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+  #simPrompt { color: var(--gold); min-height: 1.35em; }
+  #simTestReadings { display: grid; gap: 14px; }
+  .simTestAxis { display: grid; grid-template-columns: minmax(72px, 1fr) minmax(0, 2fr) minmax(84px, 1fr); align-items: center; gap: 8px; min-height: 28px; }
+  .simTestValue { text-align: right; color: var(--dim); font-variant-numeric: tabular-nums; }
+  .simTestMeter { position: relative; height: 9px; background: var(--line); border-radius: 4px; overflow: hidden; }
+  .simTestMeter i { position: absolute; height: 100%; left: var(--start, 0%); width: var(--level, 0%); background: var(--gold); }
+  .simTestMeter.centered::after { content: ''; position: absolute; left: calc(50% - 1px); width: 2px; height: 100%; background: var(--cream); }
+  .simTestShifts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .simTestCard { min-width: 0; padding: 8px 10px; border-radius: 5px; background: rgba(246,234,211,.07); }
+  .simTestCard strong { display: block; line-height: 1.12; }
+  #simTestGear { font: 26px/1.1 var(--display); }
+  .simTestButton.active { color: var(--gold); }
+  #simTestRaw summary { cursor: pointer; width: fit-content; }
+  #simTestRawData { margin-top: 6px; white-space: pre-wrap; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+  .ffToggle { display: inline-flex; align-items: center; gap: 8px; }
+  .ffToggle input { width: 18px; height: 18px; margin: 0; accent-color: var(--gold); }
   input[type=range] { accent-color: var(--cream); width: 200px; max-width: 50vw; height: 36px; margin: 0; cursor: pointer; }
   .opt output.vol { font-weight: 700; font-size: 18px; min-width: 3em; text-align: right; font-variant-numeric: tabular-nums; }
   kbd { font: 700 15px var(--text); background: var(--cream); color: var(--ink); border-radius: 3px; padding: 1px 6px; }
@@ -193,7 +227,7 @@
         <button class="btn primary small" id="bQuit" hidden>Quit race</button>
       </div>
       <div id="cstack" style="position:absolute">
-        <div id="race" hidden><div id="raceTime">0:00.00</div><div id="raceMeta"></div></div>
+        <div id="race" hidden><div id="raceTime">0:00.00</div><div id="raceMeta"></div><div class="racePace" id="raceSplit" hidden></div></div>
         <div id="arrow" hidden><i id="arrowI"></i><span id="arrowD"></span></div>
         <div id="drift" hidden><div id="driftPts">0</div><div id="driftMeta"></div><div id="driftBar"><i id="driftBarFill"></i></div></div>
         <div id="toast"></div>
@@ -259,6 +293,7 @@
   <div class="panel" id="pOptions" hidden>
     <div class="head"><h2>Options</h2><button class="btn small" data-close>Close</button></div>
     <div class="opt"><label>Graphics</label><div class="seg" id="segQuality"><button data-v="0">Low</button><button data-v="1">Medium</button><button data-v="2">High</button></div></div>
+    <div class="opt"><label>Driving camera</label><button class="btn ghost small" id="bCockpitSetup">Camera and cockpit setup</button></div>
     <div class="opt"><label>Driving assists</label><div class="seg" id="segAssist"><button data-v="1">On</button><button data-v="0">Off</button></div></div>
     <div class="opt"><label>Traction control</label><div class="seg" id="segTc"><button data-v="0">Off</button><button data-v="1">Low</button><button data-v="2">High</button></div></div>
     <div class="opt"><label>ABS</label><div class="seg" id="segAbs"><button data-v="1">On</button><button data-v="0">Off</button></div></div>
@@ -273,9 +308,20 @@
     <div class="opt"><label>Time of day</label><div class="seg" id="segTime"><button data-v="golden">Golden hour</button><button data-v="midday">Midday</button><button data-v="dusk">Dusk</button><button data-v="night">Night</button></div></div>
     <div class="opt"><label>Falling leaves</label><div class="seg" id="segLeaves"><button data-v="1">On</button><button data-v="0">Off</button></div></div>
     <div class="opt"><label>Traffic</label><div class="seg" id="segTraffic"><button data-v="off">Off</button><button data-v="light">Light</button><button data-v="normal">Normal</button></div></div>
+    <div class="opt"><label>Race ghost</label><div class="seg" id="segRaceGhost" role="group" aria-label="Race ghost"><button data-v="1">On</button><button data-v="0">Off</button></div></div>
     <div class="opt"><label>Controller</label><div class="row"><button class="btn ghost small" id="bPadSetup">Set up buttons</button><button class="btn ghost small" id="bPadStd">Standard layout</button></div></div>
     <p class="fine" id="padOpt">No controller detected. Click in the game, then press any button on the controller.</p>
+    <div class="opt"><label>Sim racing</label><div class="row"><button class="btn ghost small" id="bSimSetup">Set up wheel, pedals and shifter</button><button class="btn ghost small" id="bSimTest">Live input tester</button><button class="btn ghost small" id="bWheelFeedback">Force feedback</button></div></div>
     <div class="row"><button class="btn ghost" id="bHelp">Controls</button></div>
+  </div>
+
+  <div class="panel" id="pCockpit" hidden>
+    <div class="head"><h2>Driving camera</h2><button class="btn small" data-close>Back</button></div>
+    <div class="seg" id="segCamera" role="group" aria-label="Driving camera"><button data-v="0">Chase</button><button data-v="1">Far chase</button><button data-v="2">Hood</button><button data-v="3">Cockpit</button></div>
+    <div class="opt"><label for="cockpitFov">Cockpit field of view</label><div class="row"><input type="range" id="cockpitFov" min="57" max="83" step="1"><output class="vol" for="cockpitFov"></output></div></div>
+    <div class="opt"><label for="cockpitHeight">Seat height</label><div class="row"><input type="range" id="cockpitHeight" min="-8" max="8" step="1"><output class="vol" for="cockpitHeight"></output></div></div>
+    <div class="opt"><label for="cockpitDistance">Seat forward</label><div class="row"><input type="range" id="cockpitDistance" min="-10" max="10" step="1"><output class="vol" for="cockpitDistance"></output></div></div>
+    <div class="row"><button class="btn ghost small" id="bCockpitReset">Reset cockpit adjustments</button></div>
   </div>
 
   <div class="panel" id="pPad" hidden>
@@ -283,6 +329,53 @@
     <p id="padStep" style="font-size:22px;color:var(--gold)"></p>
     <p class="fine">Each control is read straight from your pad, so any layout works. Let go of everything between steps.</p>
     <p class="fine" id="padLive"></p>
+  </div>
+
+  <div class="panel" id="pSim" hidden>
+    <div class="head"><h2>Sim racing controls</h2><button class="btn small" data-close>Back</button></div>
+    <p class="fine" id="simStatus"></p>
+    <p>Center the wheel, release the pedals and put the shifter in neutral before binding each control.</p>
+    <div class="opt"><p id="simPrompt" role="status"></p><button class="btn ghost small" id="bSimCancel" hidden>Cancel binding</button></div>
+    <div id="simAxes"></div>
+    <div id="simActions"></div>
+    <div class="opt"><label for="simRotation">Wheel rotation</label><div class="row"><input type="range" id="simRotation" min="180" max="1080" step="1" value="900"><output class="vol"></output></div></div>
+    <p class="fine">Match the lock-to-lock operating range in your wheel software for the cockpit wheel.</p>
+    <div class="opt"><label>Shifter</label><div class="seg" id="segSimShifter"><button data-v="auto">Auto</button><button data-v="off">Off</button><button data-v="sequential">Sequential</button><button data-v="h">H-pattern</button></div></div>
+    <p class="fine" id="simShiftHelp"></p>
+    <div id="simSequential" hidden></div>
+    <div id="simGears" hidden></div>
+  </div>
+
+  <div class="panel" id="pSimTest" hidden>
+    <div class="head"><h2>Live sim rig tester</h2><button class="btn small" data-close>Back</button></div>
+    <p class="fine" id="simTestDevices" role="status"></p>
+    <p class="fine" id="simTestFocus" hidden>Click this window to resume testing.</p>
+    <div id="simTestReadings" hidden>
+      <div id="simTestAxes"></div>
+      <div class="simTestShifts">
+        <div class="simTestCard"><span class="fine">Test gear</span><strong id="simTestGear"></strong></div>
+        <div class="simTestCard"><span class="fine">Shift source</span><strong id="simTestSource"></strong></div>
+        <div class="simTestCard"><span class="fine">Gear lever</span><strong id="simTestLever"></strong></div>
+      </div>
+      <div class="row">
+        <span class="simTestButton" id="simTestUp">Shift up</span>
+        <span class="simTestButton" id="simTestDown">Shift down</span>
+        <span class="simTestButton" id="simTestCamera">Change camera</span>
+        <span class="simTestButton" id="simTestPause">Pause / resume</span>
+      </div>
+      <details id="simTestRaw"><summary>Raw device inputs</summary><p class="fine" id="simTestRawData"></p></details>
+    </div>
+    <p class="fine">The test gearbox runs here while your car stays parked.</p>
+  </div>
+
+  <div class="panel" id="pWheelFeedback" hidden>
+    <div class="head"><h2>Force feedback</h2><button class="btn small" data-close>Back</button></div>
+    <div class="opt"><label class="ffToggle"><input type="checkbox" id="ffEnable">Enable steering force</label></div>
+    <div class="opt"><label for="ffStrength">Strength</label><div class="row"><input type="range" id="ffStrength" min="0" max="100" step="5"><output class="vol"></output></div></div>
+    <div class="opt"><label for="ffCentering">Centering</label><div class="row"><input type="range" id="ffCentering" min="0" max="100" step="5"><output class="vol"></output></div></div>
+    <div class="opt"><label for="ffDamping">Damping</label><div class="row"><input type="range" id="ffDamping" min="0" max="100" step="5"><output class="vol"></output></div></div>
+    <div class="opt"><label class="ffToggle"><input type="checkbox" id="ffInvert">Invert force direction</label></div>
+    <div class="row"><button class="btn ghost small" id="bFFTest" disabled>Test pulse</button><p class="fine" id="ffStatus" role="status"></p></div>
   </div>
 
   <div class="panel" id="pHelp" hidden>
@@ -293,13 +386,13 @@
       <div><kbd>E-BRAKE</kbd></div><span>Handbrake. Tap it while turning to kick the tail out.</span>
       <div><kbd>MENU</kbd></div><span>Pause: garage, races, options, photo mode, goals</span>
       <div><kbd>RESET</kbd></div><span>Back onto the nearest street (in a race the clock keeps running; Menu → Restart race starts over)</span>
-      <div><kbd>CAM</kbd></div><span>Change camera: chase, far chase, hood</span>
+      <div><kbd>CAM</kbd></div><span>Cycle chase, far chase, hood and cockpit views</span>
     </div><div class="kb">
       <div><kbd>W</kbd> <kbd>S</kbd> / <kbd>↑</kbd> <kbd>↓</kbd></div><span>Gas, brake. Hold brake at a stop to reverse.</span>
       <div><kbd>A</kbd> <kbd>D</kbd> / <kbd>←</kbd> <kbd>→</kbd></div><span>Steer</span>
       <div><kbd>Space</kbd></div><span>Handbrake. Tap it while turning to kick the tail out.</span>
-      <div><kbd>E</kbd> <kbd>Q</kbd></div><span>Shift up, down (manual gearbox)</span>
-      <div><kbd>C</kbd> <kbd>P</kbd></div><span>Change camera, photo mode (drag to look, scroll to zoom)</span>
+      <div><kbd>Left Shift</kbd> <kbd>Q</kbd></div><span>Shift up, down (manual gearbox)</span>
+      <div><kbd>C</kbd> <kbd>P</kbd></div><span>Cycle driving cameras including cockpit, or enter photo mode</span>
       <div><kbd>R</kbd> <kbd>Esc</kbd></div><span>Reset onto the nearest street, pause</span>
       <div><kbd>G</kbd> <kbd>M</kbd> <kbd>O</kbd> <kbd>J</kbd> <kbd>H</kbd></div><span>Garage, races, options, goals, controls</span>
       <div><kbd>T</kbd></div><span>Map: tap any street to drop your car there</span>
@@ -320,7 +413,13 @@
     <h2 id="finTitle">Finished</h2>
     <div id="finTime" style="font:italic 700 64px/1 var(--text);font-variant-numeric:tabular-nums"></div>
     <p id="finMeta"></p>
-    <div class="row"><button class="btn primary" id="bRetry">Race again</button><button class="btn" id="bFree">Free roam</button></div>
+    <div class="row"><button class="btn primary" id="bRetry">Race again</button><button class="btn" id="bFree">Free roam</button><button class="btn ghost" id="bFinishSplits" aria-expanded="false" aria-controls="finSplits">Checkpoint times</button></div>
+    <div id="finSplits" hidden>
+      <table aria-label="Checkpoint times">
+        <thead><tr><th scope="col">Gate</th><th scope="col">Split</th><th scope="col">Total</th><th scope="col" id="finSplitCompare">Vs best run</th></tr></thead>
+        <tbody id="finSplitRows"></tbody>
+      </table>
+    </div>
   </div>
 </div></div>
 
@@ -332,6 +431,7 @@
 <script src="physics.js"></script>
 <script src="world.js"></script>
 <script src="buildings.js"></script>
+<script src="cockpit.js"></script>
 <script src="cars.js"></script>
 <script src="car_e300.js"></script>
 <script src="car_cart.js"></script>
@@ -351,6 +451,8 @@
 <script src="challenges.js"></script>
 <script src="fx.js"></script>
 <script src="audio.js"></script>
+<script src="sim-controls.js"></script>
+<script src="force-feedback.js"></script>
 <script src="game.js"></script>
 <script src="radio.js"></script>
 <script src="golf_course.js"></script>

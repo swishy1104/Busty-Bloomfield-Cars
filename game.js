@@ -4,6 +4,7 @@
   'use strict';
   const T = THREE, P = window.DriftPhysics, B = window.BD;
   const $ = (id) => document.getElementById(id);
+  const CAMERAS = ['Chase', 'Far chase', 'Hood', 'Cockpit'];
   const MPH = 2.23694, DT = 1 / 240, clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
   const lin = (hex) => new T.Color(hex).convertSRGBToLinear();
   const store = {
@@ -11,7 +12,11 @@
     set(k, v) { try { localStorage.setItem('bd.' + k, JSON.stringify(v)); } catch (e) { /* storage is optional */ } },
   };
   const isTouch = matchMedia('(pointer: coarse)').matches;
+  const savedCamera = CAMERAS.indexOf(store.get('camera', 'Chase'));
+  const cockpitDefaults = { cockpitFov: 67, cockpitHeight: 0, cockpitDistance: 0 };
+  const cockpitSettings = {};
   const S = { leaves: store.get('leaves', true), car: store.get('car', 'mazda3'), drift: store.get('drift', true), quality: store.get('quality', isTouch ? 0 : 2), assist: store.get('assist', true), manual: !isTouch && store.get('manual', false), sound: store.get('sound', true), traffic: store.get('traffic', 'light'), tod: store.get('tod', 'golden') };
+  S.raceGhost = store.get('raceGhost', true) !== false;
   if (isTouch) document.body.classList.add('touch');
   // driver aids (Options): traction control 0 off / 1 low / 2 high, ABS, stability control, countersteer help; "Driving assists" is
   // their preset (On = all on, Off = all off but ABS). First run: derived from the preset. physics.js reads them from inp
@@ -21,10 +26,11 @@
   const VOL = { master: 0.8, engine: 0.8, music: 0.6 };
   for (const k in VOL) VOL[k] = clamp(+store.get('vol.' + k, VOL[k]) || 0, 0, 1);
 
-  let renderer, scene, camera, W, car, view, env, mode = 'title', panel = null, panelBack = null, time = 0, camMode = 0, camA = 0, camD = 0, shake = 0, crash = 0, crashT = 0, postK = -1, postT = 0;
+  let renderer, scene, camera, W, car, view, env, mode = 'title', panel = null, panelBack = null, time = 0, camMode = Math.max(0, savedCamera), camA = 0, camD = 0, shake = 0, crash = 0, crashT = 0, postK = -1, postT = 0;
   const inp = { steer: 0, gas: 0, brake: 0, handbrake: 0, assist: true, tc: 2, abs: true, esc: true, cs: true, device: 'kb' };
   const keys = new Set(), touch = { l: 0, r: 0, gas: 0, brk: 0, hb: 0 };
   const D = { pts: 0, mult: 1, time: 0, grace: 0, total: 0, best: store.get('bestDrift', 0) };
+  const COMBO_CRASH_SPEED = 2.5;
   const safe = { x: 0, y: 0, psi: 0, ok: false }, home = { x: 0, y: 0, psi: 0 }, posts = new Map(), errs = new Set();
   let wet = 0, slowT = 0, slowN = 0, perfLast = 0, fx = null, lastGear = 1, photo = null;
   let autoQ = store.get('quality', -1) === -1;      // graphics level never chosen by hand: step it down if the machine struggles
@@ -32,7 +38,7 @@
 
   // ------------------------------------------------------------------ module API (also used by tools/shot.js)
   // Events: frame(dt, driving, time) every frame after physics | crash(speed m/s) | land(speed) | shift(gear) | bank(points)
-  //         car(spec) | drive() | raceStart(course) | raceGate(index, total) | raceFinish(seconds, isBest) | raceQuit()
+  //         car(spec) | drive() | raceStart(course) | raceGate(index, total) | raceSplit(data) | raceFinish(seconds, isBest) | raceQuit()
   const listeners = {};
   const api = B.game = {
     cam: null,                 // [X,Y,Z, lookX,lookY,lookZ, fov] pins the camera (world coords)
@@ -40,6 +46,8 @@
     store, drift: D, settings: S, isTouch,
     get car() { return car; }, get view() { return view; }, get world() { return W; }, get courses() { return courses; }, get race() { return race; },
     get mode() { return mode; }, get panel() { return panel; }, get time() { return time; }, get input() { return inp; },
+    get photoMode() { return !!photo; },
+    getGamepad(minButtons = 4) { return document.hasFocus() ? currentGamepad(minButtons) : null; },
     on(name, fn) { (listeners[name] || (listeners[name] = [])).push(fn); },
     emit(name, a, b, c) { const l = listeners[name]; if (l) for (const fn of l) try { fn(a, b, c); } catch (e) { logOnce(name, e); } if (B.audio && B.audio.event) try { B.audio.event(name, a, b, c); } catch (e) { logOnce('audio', e); } },
     toast: (m) => toast(m), openPanel: (id) => openPanel(id), closePanel: () => closePanel(),
@@ -47,7 +55,16 @@
     /** Adds a button to the top-right menu; returns the element. */
     addMenuButton(label, onClick) { const b = document.createElement('button'); b.className = 'btn ghost small'; b.textContent = label; b.onclick = onClick; $('menu').insertBefore(b, $('bReset')); const p = document.createElement('button'); p.className = 'btn'; p.textContent = label; p.onclick = onClick; $('pauseExtra').append(p); return b; },   // also listed in the pause menu (the only menu on phones)
     /** Fast-forwards the simulation without rendering (headless checks). */
-    advance(sec, i) { Object.assign(inp, { steer: 0, gas: 0, brake: 0, handbrake: 0, assist: S.assist, tc: S.tc, abs: S.abs, esc: S.esc, cs: S.cs, device: 'kb' }, i); for (let t = 0; t < sec; t += 1 / 60) { for (let q = 0; q < 4; q++) { P.step(car, inp, DT, env); collideCar(); } afterPhysics(1 / 60); api.emit('frame', 1 / 60, true, time += 1 / 60); } },
+    advance(sec, i) {
+      Object.assign(inp, { steer: 0, gas: 0, brake: 0, handbrake: 0, clutch: undefined, gear: undefined, assist: S.assist, tc: S.tc, abs: S.abs, esc: S.esc, cs: S.cs, device: 'kb' }, i);
+      for (let t = 0; t < sec; t += 1 / 60) {
+        if (!B.player?.onFoot) {
+          for (let q = 0; q < 4; q++) stepCar(false);
+          afterPhysics(1 / 60);
+        }
+        api.emit('frame', 1 / 60, true, time += 1 / 60);
+      }
+    },
   };
 
   // one bad add-on must not stop the game: its error is logged once and the frame carries on
@@ -112,13 +129,16 @@
     car = P.makeCar(spec, drift); car.manual = S.manual;
     if (old) { car.x = old.x; car.y = old.y; car.psi = old.psi; }
     if (view) scene.remove(view.group);
-    view = B.buildCar(car.spec); view.group.rotation.order = 'YZX'; view.spin = [0, 0, 0, 0]; view.piv = view.wheels.map((w) => w.parent); view.pv0 = view.piv.map((p) => p.position.clone()); view.hood = hoodCam(view, car.spec); scene.add(view.group);
+    view = B.buildCar(car.spec, true); view.group.rotation.order = 'YZX'; view.spin = [0, 0, 0, 0]; view.piv = view.wheels.map((w) => w.parent); view.pv0 = view.piv.map((p) => p.position.clone());
+    view.cockpit?.setActive(false);
+    view.hood = hoodCam(view, car.spec); scene.add(view.group);
     carLights();
     const factory = lin(spec.color).getHex(); view.paint = new Set();      // every material in the factory colour is body paint
     view.group.traverse((o) => { if (o.isMesh) for (const m of Array.isArray(o.material) ? o.material : [o.material]) if (m.color && m.color.getHex() === factory) view.paint.add(m); });
     if (paints[spec.id] !== undefined) for (const m of view.paint) m.color.copy(lin(paints[spec.id]));
     S.car = spec.id; S.drift = !!drift; store.set('car', S.car); store.set('drift', S.drift);
     if (ghost) { scene.remove(ghost); ghost = null; }
+    syncRaceGhost();
     lastGear = car.gear; syncCar(0); buildTach(car.spec.redline); api.emit('car', car.spec);
   }
   // time of day: the world's lighting and exposure, and the player's lamps (lit at dusk; real headlight beams at night)
@@ -206,34 +226,67 @@
     if (Math.abs(car.x) > lim) { if (Math.abs(car.x) > lim + 2) car.fresh = true; car.x = Math.sign(car.x) * lim; car.vx *= -0.3; toast('Edge of the map. Turn around.'); }      // a big move re-seats the car on the ground (no launch)
     if (Math.abs(car.y) > lim) { if (Math.abs(car.y) > lim + 2) car.fresh = true; car.y = Math.sign(car.y) * lim; car.vy *= -0.3; toast('Edge of the map. Turn around.'); }
   }
+  function stepCar(frozen) {
+    P.step(car, inp, DT, env);
+    if (frozen) car.gear = 1;
+    collideCar();
+  }
 
   // ------------------------------------------------------------------ input
+  const simControls = B.createSimControls(store);
+  const wheelFeedback = B.createForceFeedback(store);
+  let simGearbox = 'off', optionsBack = null, gamepads = [];
+  function currentGamepad(minButtons = 4) { return gamepads.find((pad) => pad.buttons.length >= minButtons) || null; }
+  function setCameraMode(index) {
+    camMode = index;
+    store.set('camera', CAMERAS[index]);
+    seg('segCamera', index);
+  }
+  function cycleCamera() {
+    setCameraMode((camMode + 1) % CAMERAS.length);
+    toast(CAMERAS[camMode]);
+  }
+  function shiftCar(direction) {
+    if (!car || B.player?.onFoot || photo) return;
+    if (simGearbox === 'h') {
+      if (!simControls.takeSequentialControl()) return;
+      simGearbox = 'sequential';
+    }
+    if (simGearbox === 'sequential') P.selectGear(car, car.gear + direction);
+    else P.shift(car, direction);
+  }
   const GAME_KEYS = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'];
   addEventListener('keydown', (e) => {
     if (e.target && e.target.tagName === 'INPUT') { if (e.code === 'Escape') e.target.blur(); return; }
     const onBtn = (mode === 'title' || panel) && document.activeElement && document.activeElement.matches('button:focus-visible');     // menus: Space/Enter press a button reached by keyboard or pad
     if (GAME_KEYS.includes(e.code) && !onBtn) e.preventDefault();
-    if (e.repeat) return; keys.add(e.code); initAudio();
-    if (photo) photoWake();
-    if (e.code === 'Escape') { if (photo) setPhoto(false); else if (panel) back(); else pause(); return; }
+    if (e.repeat) return;
+    if (photo) {
+      if (e.code === 'Escape' || e.code === 'KeyP') setPhoto(false);
+      else photoWake();
+      return;
+    }
+    keys.add(e.code); initAudio();
+    if (e.code === 'Escape') { if (panel) back(); else pause(); return; }
     if (mode === 'title') { if (!panel && !onBtn && (e.code === 'Enter' || e.code === 'Space')) { e.preventDefault(); startDriving(); } return; }
     if (panel) { if (e.code === 'Enter' && panel === 'pFinish' && !onBtn) { e.preventDefault(); $('bRetry').click(); } return; }
-    if (e.code === 'KeyC') camMode = (camMode + 1) % 3;
+    if (e.code === 'KeyC' && !B.player?.onFoot) cycleCamera();
     else if (e.code === 'KeyR') resetCar();
     else if (e.code === 'KeyG') openPanel('pGarage');
     else if (e.code === 'KeyM') openPanel('pCourses');
     else if (e.code === 'KeyO') openPanel('pOptions');
     else if (e.code === 'KeyH') openPanel('pHelp');
     else if (e.code === 'KeyT') openDropMap();
-    else if (e.code === 'KeyP') setPhoto(!photo);
-    else if (e.code === 'KeyE' || e.code === 'ShiftLeft') P.shift(car, 1);
-    else if (e.code === 'KeyQ' || e.code === 'ControlLeft') P.shift(car, -1);
+    else if (e.code === 'KeyP') setPhoto(true);
+    else if (e.code === 'ShiftLeft') shiftCar(1);
+    else if (e.code === 'KeyQ' || e.code === 'ControlLeft') shiftCar(-1);
   });
   addEventListener('keyup', (e) => keys.delete(e.code));
   addEventListener('blur', () => keys.clear());
   let padName = null, padWheel = false, padMap = store.get('padMap', null), padSetup = null;      // padMap: a layout captured in Options (null = the browser's standard layout)
   const padPrev = new Uint8Array(20), padHit = new Uint8Array(20);
   const PAD_STD = { steer: { a: 0, s: 1 }, gas: { b: 7 }, brake: { b: 6 }, hb: { b: 0 }, up: { b: 5 }, down: { b: 4 }, cam: { b: 3 }, reset: { b: 1 }, pause: { b: 9 } };
+  const SIM_DEVICE_NAME = /wheel|steering|\b(?:pedals?|shifter|handbrake)\b/i;
   const PAD_ACTS = ['gas', 'brake', 'hb', 'up', 'down', 'cam', 'reset', 'pause'], padWas = {}, padEdge = {}, PAD_NONE = { steer: { a: 0, s: 1 } }, menuWas = {}, menuEdge = {};
   // a control is a button {b} or an axis {a, r: rest value, t: the end it travels to} (triggers are axes on some pads); 0..1
   const padVal = (gp, m) => { if (!m) return 0; if (m.b !== undefined) { const q = gp.buttons[m.b]; return q ? Math.max(q.value || 0, q.pressed ? 1 : 0) : 0; } const v = gp.axes[m.a]; return v === undefined ? 0 : clamp((v - m.r) / (m.t - m.r), 0, 1); };
@@ -253,18 +306,34 @@
     if (!m || (key === 'steer' && m.b !== undefined)) return;
     s.map[key] = m; s.idle = false; s.i++;
     if (s.i < PAD_STEPS.length) { padStepText(); return; }
-    $('padLive').textContent = ''; padMap = s.map; store.set('padMap', padMap); padSetup = null; padOptText(); if (panelBack) openPanel('pOptions'); else closePanel(); toast('Controller set up');
+    $('padLive').textContent = ''; padMap = s.map; store.set('padMap', padMap); padSetup = null; padOptText(); back(); toast('Controller set up');
   }     // standard pad buttons 0-15, then 16/17 = left stick up/down, 18/19 = left stick left/right
   function readInput() {
     let steer = (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0) - (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0) + touch.l - touch.r;
+    const digitalSteer = steer;
     let gas = keys.has('KeyW') || keys.has('ArrowUp') || touch.gas ? 1 : 0, brake = keys.has('KeyS') || keys.has('ArrowDown') || touch.brk ? 1 : 0, hb = keys.has('Space') || touch.hb ? 1 : 0;
-    const pads = navigator.getGamepads ? navigator.getGamepads() : null; let gp = null;
-    if (pads) for (let i = 0; i < pads.length; i++) { const g = pads[i]; if (g && g.connected && g.buttons.length >= 4) { gp = g; break; } }
+    const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+    const simDriving = mode === 'drive' && !panel && !photo && race?.state !== 'count' && !B.player?.onFoot;
+    const simActions = mode === 'drive' && (!panel || panel === 'pPause') && !photo && !B.player?.onFoot;
+    const focused = document.hasFocus();
+    const sim = simControls.poll(pads, { setup: panel === 'pSim', testing: panel === 'pSimTest', driving: simDriving, focused, actions: simActions, currentGear: car.gear, forwardGears: car.spec.gears.length });
+    if (!panel && sim.actionsPressed.includes('camera')) cycleCamera();
+    if (sim.actionsPressed.includes('pause')) { if (panel === 'pPause') closePanel(); else pause(); }
+    simGearbox = sim.gearbox;
+    if (sim.shift) shiftCar(sim.shift);
+    gamepads = Array.from(pads).filter((g) => g?.connected && !sim.used.includes(g) && (padMap || !SIM_DEVICE_NAME.test(g.id)));
+    const gp = currentGamepad();
     padRef = gp; const pn = gp ? gp.id : null;
     if (pn !== padName) { padName = pn; padWheel = !!pn && /wheel|steering/i.test(pn);      // a steering wheel names itself in its id
-      const short = pn ? pn.replace(/\s*\(.*$/, '').trim() || 'Gamepad' : null; $('padStatus').textContent = short ? 'Controller connected: ' + short : 'No controller detected. Click in the game, then press any button on the controller.'; if (mode !== 'title') toast(short ? 'Controller connected: ' + short : 'Controller disconnected'); padOptText();
-      const unknown = gp && gp.mapping !== 'standard' && !padMap; $('titlePad').hidden = !gp; if (gp) $('titlePad').textContent = 'Controller: ' + short + (unknown ? ' · layout unknown: Options → Controller → Set up buttons' : ' · ready'); }
-    if (gp && gp.mapping !== 'standard' && !padMap && mode === 'drive' && !panel && !padSetup && store.get('padAsked') !== gp.id) { store.set('padAsked', gp.id); padSetupStart(true); toast('Unknown controller layout: set up its buttons'); }      // a pad the browser cannot map: ask once, while driving
+      const short = pn ? pn.replace(/\s*\(.*$/, '').trim() || 'Gamepad' : null; $('padStatus').textContent = short ? 'Controller connected: ' + short : 'No controller detected. Click in the game, then press any button on the controller.'; if (mode !== 'title') toast(short ? 'Controller connected: ' + short : 'Controller disconnected'); padOptText(); }
+    if (mode === 'title') {
+      const unknown = gp && gp.mapping !== 'standard' && !padMap;
+      const gamepadStatus = gp ? 'Controller: ' + (pn.replace(/\s*\(.*$/, '').trim() || 'Gamepad') + (unknown ? ' · layout unknown: Options → Controller → Set up buttons' : ' · ready') : '';
+      const titleStatus = sim.profileName ? sim.profileName + ' · Automatic profile' : gamepadStatus;
+      $('titlePad').hidden = !titleStatus;
+      if ($('titlePad').textContent !== titleStatus) $('titlePad').textContent = titleStatus;
+    }
+    if (gp && gp.mapping !== 'standard' && !padMap && mode === 'drive' && !panel && !photo && !padSetup && focused && store.get('padAsked') !== gp.id) { store.set('padAsked', gp.id); padSetupStart(true); toast('Unknown controller layout: set up its buttons'); }      // a pad the browser cannot map: ask once, while driving
     if (gp) {
       const M = padMap || (gp.mapping === 'standard' ? PAD_STD : PAD_NONE), sv = gp.axes[M.steer.a + 1] || 0;      // the stick's vertical axis moves menus; an unknown layout drives nothing until it is set up
       const sx = ((gp.axes[M.steer.a] || 0) - (M.steer.r || 0)) * (M.steer.s || 1);      // > 0: stick right
@@ -272,20 +341,28 @@
       for (const k of PAD_ACTS) { const p = padVal(gp, M[k]) > 0.5; padEdge[k] = p && !padWas[k] ? 1 : 0; padWas[k] = p; }
       const MM = padMap || PAD_STD, odd = !padMap && gp.mapping !== 'standard';      // menus on any pad: A (0) selects; B (1), Start (9, or 11 on Android-style pads) go back
       for (const k of ['hb', 'reset', 'pause']) { const p = padVal(gp, MM[k]) > 0.5 || (odd && k === 'pause' && padVal(gp, { b: 11 }) > 0.5); menuEdge[k] = p && !menuWas[k] ? 1 : 0; menuWas[k] = p; }
-      // a steering wheel drives the race car's rack 1:1 (device 'wheel'): no stick deadzone, no power curve
-      const a0 = (gp.axes[M.steer.a] || 0) - (M.steer.r || 0), ax = Math.abs(a0) < (padWheel ? 0.005 : 0.08) ? 0 : a0; steer -= (M.steer.s || 1) * Math.sign(ax) * Math.pow(Math.abs(ax), padWheel ? 1 : 1.6);
-      const pg = padVal(gp, M.gas), pb = padVal(gp, M.brake); if (ax || pg > 0.05 || pb > 0.05) inDev = padWheel ? 'wheel' : 'pad';
-      gas = Math.max(gas, pg); brake = Math.max(brake, pb); hb = Math.max(hb, padVal(gp, M.hb));
-      if (padSetup) padCapture(gp);
-      else if (photo) { if (menuEdge.reset || menuEdge.pause) setPhoto(false); }
-      else if (panel || mode === 'title') padMenu();
-      else if (B.player && B.player.onFoot) { if (padEdge.pause) pause(); }      // on foot: player.js and golf.js own the other buttons
-      else { if (padEdge.up) P.shift(car, 1); if (padEdge.down) P.shift(car, -1); if (padEdge.cam) camMode = (camMode + 1) % 3; if (padEdge.reset) resetCar(); if (padEdge.pause) pause(); if (padHit[8] && !padMap && gp.mapping === 'standard') openDropMap(); }      // View / Back / Select opens the map
+      if (focused) {
+        // A steering wheel drives the rack 1:1. Read held buttons above even while unfocused so returning focus does not replay them.
+        const a0 = (gp.axes[M.steer.a] || 0) - (M.steer.r || 0), ax = Math.abs(a0) < (padWheel ? 0.005 : 0.08) ? 0 : a0; steer -= (M.steer.s || 1) * Math.sign(ax) * Math.pow(Math.abs(ax), padWheel ? 1 : 1.6);
+        const pg = padVal(gp, M.gas), pb = padVal(gp, M.brake); if (ax || pg > 0.05 || pb > 0.05) inDev = padWheel ? 'wheel' : 'pad';
+        gas = Math.max(gas, pg); brake = Math.max(brake, pb); hb = Math.max(hb, padVal(gp, M.hb));
+        if (padSetup) padCapture(gp);
+        else if (photo) { if (menuEdge.reset || menuEdge.pause) setPhoto(false); }
+        else if (panel || mode === 'title') { if (!simControls.capturing) padMenu(); }
+        else if (B.player && B.player.onFoot) { if (padEdge.pause) pause(); }      // on foot: player.js and golf.js own the other buttons
+        else { if (padEdge.up) shiftCar(1); if (padEdge.down) shiftCar(-1); if (padEdge.cam) cycleCamera(); if (padEdge.reset) resetCar(); if (padEdge.pause) pause(); if (padHit[8] && !padMap && gp.mapping === 'standard') openDropMap(); }      // View / Back / Select opens the map
+      }
     }
     if (touch.l || touch.r || touch.gas || touch.brk) inDev = 'touch';
     if (keys.has('KeyA') || keys.has('KeyD') || keys.has('KeyW') || keys.has('KeyS') || keys.has('ArrowLeft') || keys.has('ArrowRight') || keys.has('ArrowUp') || keys.has('ArrowDown')) inDev = 'kb';
+    if (sim.steer !== null && !digitalSteer && (sim.steer || !steer)) { steer = sim.steer; inDev = 'wheel'; }
+    else if (inDev === 'wheel' && !padWheel) inDev = isTouch ? 'touch' : 'kb';
+    gas = Math.max(gas, sim.gas ?? 0); brake = Math.max(brake, sim.brake ?? 0); hb = Math.max(hb, sim.handbrake ?? 0);
     inp.steer = clamp(steer, -1, 1); inp.gas = gas; inp.brake = brake; inp.handbrake = hb; inp.assist = S.assist;
+    inp.clutch = sim.clutch ?? undefined;
+    inp.gear = simGearbox === 'h' ? sim.gear ?? car.gear : simGearbox === 'sequential' ? car.gear : undefined;
     inp.tc = S.tc; inp.abs = S.abs; inp.esc = S.esc; inp.cs = S.cs; inp.device = inDev;
+    return sim;
   }
   // menus on a pad: D-pad or stick moves the focus, A presses, B or Start goes back (Start on the title drives); on a volume
   // slider, left / right (D-pad or stick) move it by 5 %
@@ -298,7 +375,7 @@
     else if (menuEdge.hb) { if (on) { if (on.tagName === 'BUTTON') on.click(); } else startDriving(); }
     else if (menuEdge.reset || menuEdge.pause) { if (panel) back(); else if (menuEdge.pause) startDriving(); }
   }
-  $('tCam').onclick = () => { camMode = (camMode + 1) % 3; };      // touch: chase / far chase / hood
+  $('tCam').onclick = cycleCamera;
   [['tL', 'l'], ['tR', 'r'], ['tGas', 'gas'], ['tBrk', 'brk'], ['tHb', 'hb']].forEach(([id, key]) => {
     const el = $(id), set = (v) => (e) => { e.preventDefault(); touch[key] = v; el.classList.toggle('on', !!v); if (v) initAudio(); };
     el.addEventListener('pointerdown', (e) => { el.setPointerCapture(e.pointerId); set(1)(e); }); el.addEventListener('pointerup', set(0)); el.addEventListener('pointercancel', set(0));
@@ -309,20 +386,27 @@
   let acc = 0, tut = store.get('tutDone', 0) ? 7 : 0;
   const audioState = { car: null, driving: false, mode: '', time: 0, camera: null };
   function frame(dt) {
-    time += dt; readInput();
+    time += dt;
+    const sim = readInput();
     const driving = mode === 'drive' && !panel && !photo;
-    if (driving && tut < 7) { tut |= (inp.gas ? 1 : 0) | (inp.steer ? 2 : 0) | (inp.handbrake ? 4 : 0); if (tut === 7) { tutEl.hidden = true; store.set('tutDone', 1); } }
+    const seated = driving && !B.player?.onFoot;
+    if (seated && tut < 7) { tut |= (inp.gas ? 1 : 0) | (inp.steer ? 2 : 0) | (inp.handbrake ? 4 : 0); if (tut === 7) { tutEl.hidden = true; store.set('tutDone', 1); } }
     if (photo && !photo.faded && performance.now() - photo.seen > 2000) { photo.faded = true; photoBar.style.opacity = 0; photoBar.style.visibility = 'hidden'; }
-    if (driving) {
+    if (seated) {
       const frozen = race && race.state === 'count';
-      if (frozen) { inp.gas = 0; inp.brake = 1; inp.handbrake = 1; inp.steer = 0; }
+      if (frozen) { inp.gas = 0; inp.brake = 1; inp.handbrake = 1; inp.steer = 0; inp.gear = undefined; }
       acc = Math.min(acc + dt, 0.12);
-      while (acc >= DT) { P.step(car, inp, DT, env); if (frozen) car.gear = 1; collideCar(); acc -= DT; }
+      while (acc >= DT) { stepCar(frozen); acc -= DT; }
       afterPhysics(dt);
+    } else {
+      acc = 0;
+      if (driving) { updateDrift(dt); updateEffects(dt, false); }
     }
+    wheelFeedback.update(dt, sim.feedbackSteer, car, seated && race?.state !== 'count', panel === 'pWheelFeedback');
     api.emit('frame', dt, driving, time);
     updateCamera(dt, driving);
-    try { W.update(dt, time, camera, mode === 'title' && panel !== 'pGarage' ? focus0 : view.group.position); } catch (e) { logOnce('world', e); }
+    view.cockpit?.update(car, sim.wheelAngle ?? car.sw);
+    try { W.update(dt, time, camera, mode === 'title' && panel !== 'pGarage' && panel !== 'pCockpit' ? focus0 : view.group.position); } catch (e) { logOnce('world', e); }
     if (mode !== 'title') updateHud(dt);
     if (B.audio) try { const a = audioState; a.car = car; a.driving = driving; a.mode = mode; a.time = time; a.camera = camera; B.audio.update(dt, audioState); } catch (e) { logOnce('audio', e); }
     if (fx) fx.render(dt, time); else renderer.render(scene, camera);
@@ -344,7 +428,7 @@
     }
     syncCar(dt); updateDrift(dt); updateEffects(dt); updateRace(dt); housekeeping(dt); }
   function housekeeping(dt) {
-    if (crash > 0) { if (crash > 2.5) { crashT = 0.3; shake = Math.min(1, crash / 12); sparks(crash); rumble(crash / 10, 0.6, 180 + crash * 12); api.emit('crash', crash); if (D.pts > 0) { D.pts = 0; D.time = 0; D.mult = 1; toast('Combo lost'); } } crash = 0; }
+    if (crash > 0) { if (crash > COMBO_CRASH_SPEED) { crashT = 0.3; shake = Math.min(1, crash / 12); sparks(crash); rumble(crash / 10, 0.6, 180 + crash * 12); api.emit('crash', crash); if (D.pts > 0) { clearDrift(); toast('Combo lost'); } } crash = 0; }
     crashT -= dt;     // a hard knock can lift a wheel for a step: no landing then
     if (car.land > 1.5 && crashT <= 0) { shake = Math.max(shake, Math.min(0.6, car.land / 8)); rumble(car.land / 7, 0.3, 160); api.emit('land', car.land); } car.land = 0;
     if ((rumbleT -= dt) <= 0) { rumbleT = 0.12; const sl = Math.max(car.slip[2], car.slip[3]); if (sl > 4 && !car.air) rumble(0, clamp((sl - 4) / 14, 0.08, 0.45), 130); }
@@ -358,16 +442,36 @@
   const camPos = new T.Vector3(), look = new T.Vector3(), v3 = new T.Vector3(), focus0 = new T.Vector3(0, 160, 0); let camRoll = 0;
   function updateCamera(dt, driving) {
     const X = car.x, Y = car.h, Z = -car.y;
-    if (B.game && B.game.cam) { const c = B.game.cam; camera.position.set(c[0], c[1], c[2]); camera.lookAt(c[3], c[4], c[5]); camera.fov = c[6] || 55; camera.updateProjectionMatrix(); return; }
-    if (camera.view && camera.view.enabled && panel !== 'pGarage') camera.clearViewOffset();
-    if (mode === 'title' && panel !== 'pGarage') { const a = time * 0.07 + 2.2; camera.position.set(Math.cos(a) * 125, W.heightXZ(0, 0) + 52, Math.sin(a) * 125 - 5); camera.lookAt(0, W.heightXZ(0, 0) + 8, -5); camera.fov = 52; camera.updateProjectionMatrix(); return; }
+    const cockpitPreview = panel === 'pCockpit' && !B.player?.onFoot && innerWidth >= 820;
+    const cockpit = !api.cam && (cockpitPreview || driving && !B.player?.onFoot && camMode === 3) ? view.cockpit : null;
+    view.cockpit?.setActive(!!cockpit);
+    $('hud').classList.toggle('cockpit', !!cockpit);
+    camera.near = cockpit ? 0.12 : 0.7;
+    camera.up.set(0, 1, 0);
+    if (api.cam && !photo) { const c = api.cam; camera.position.set(c[0], c[1], c[2]); camera.lookAt(c[3], c[4], c[5]); camera.fov = c[6] || 55; camera.updateProjectionMatrix(); return; }
+    if (camera.view && camera.view.enabled && panel !== 'pGarage' && !(cockpitPreview && cockpit)) camera.clearViewOffset();
+    if (mode === 'title' && panel !== 'pGarage' && !cockpit) { const a = time * 0.07 + 2.2; camera.position.set(Math.cos(a) * 125, W.heightXZ(0, 0) + 52, Math.sin(a) * 125 - 5); camera.lookAt(0, W.heightXZ(0, 0) + 8, -5); camera.fov = 52; camera.updateProjectionMatrix(); return; }
     if (photo) {     // photo mode: free orbit around the frozen car
       const ce = Math.cos(photo.e); camera.position.set(X + Math.cos(photo.a) * ce * photo.d, Y + 0.8 + Math.sin(photo.e) * photo.d, Z + Math.sin(photo.a) * ce * photo.d);
       camera.position.y = Math.max(camera.position.y, W.heightXZ(camera.position.x, camera.position.z) + 0.4); camera.lookAt(X, Y + 0.8, Z); camera.fov = 42; camera.updateProjectionMatrix(); return;
     }
-    if (!driving) { const a = time * 0.3, gar = panel === 'pGarage'; let rd = gar && camera.aspect < 1 ? 11 : 7.2; for (let k = 0; k < 4 && W.inBuilding(X + Math.cos(a) * rd, Z + Math.sin(a) * rd); k++) rd *= 0.75; camera.position.set(X + Math.cos(a) * rd, Y + 1.7, Z + Math.sin(a) * rd); camera.position.y = Math.max(camera.position.y, W.heightXZ(camera.position.x, camera.position.z) + 1); camera.lookAt(X, Y + 0.8, Z); camera.fov = 50;
+    if (!driving && !cockpit) { const a = time * 0.3, gar = panel === 'pGarage'; let rd = gar && camera.aspect < 1 ? 11 : 7.2; for (let k = 0; k < 4 && W.inBuilding(X + Math.cos(a) * rd, Z + Math.sin(a) * rd); k++) rd *= 0.75; camera.position.set(X + Math.cos(a) * rd, Y + 1.7, Z + Math.sin(a) * rd); camera.position.y = Math.max(camera.position.y, W.heightXZ(camera.position.x, camera.position.z) + 1); camera.lookAt(X, Y + 0.8, Z); camera.fov = 50;
       if (gar) { const w = innerWidth, h = innerHeight, wide = w >= 820; camera.setViewOffset(w, h, wide ? Math.min(480, w * 0.48) / 2 : 0, wide ? 0 : h * 0.26, w, h); }      // showroom: the car sits in the part of the screen the docked panel leaves free (see #pGarage in the CSS)
       camera.updateProjectionMatrix(); camA = a + Math.PI; return; }
+    if (cockpit) {
+      view.group.updateMatrixWorld();
+      const offset = v3.set(cockpitSettings.cockpitDistance / 100, cockpitSettings.cockpitHeight / 100, 0);
+      camera.position.copy(cockpit.eye).add(offset).applyMatrix4(view.group.matrixWorld);
+      look.copy(cockpit.target).add(offset).applyMatrix4(view.group.matrixWorld);
+      camera.up.transformDirection(view.group.matrixWorld);
+      camera.lookAt(look);
+      camera.fov = cockpitSettings.cockpitFov + (camera.aspect < 1 ? 10 : 0);
+      if (cockpitPreview) camera.setViewOffset(innerWidth, innerHeight, Math.min(390, innerWidth * 0.43) / 2, 0, innerWidth, innerHeight);
+      camera.updateProjectionMatrix();
+      camA = -car.psi;
+      shake *= Math.exp(-dt * 6);
+      return;
+    }
     const fx = Math.cos(car.psi), fz = -Math.sin(car.psi); let dx = fx, dz = fz;
     if (car.speed > 4 && car.u > 0) { dx = fx * 0.5 + car.vx / car.speed * 0.5; dz = fz * 0.5 - car.vy / car.speed * 0.5; }
     let da = Math.atan2(dz, dx) - camA; da = Math.atan2(Math.sin(da), Math.cos(da)); camA += da * (1 - Math.exp(-dt * 5.5));
@@ -388,16 +492,18 @@
   }
 
   // ------------------------------------------------------------------ drift scoring
+  function clearDrift() { D.pts = 0; D.time = 0; D.grace = 0; D.mult = 1; }
+  function bankDrift() {
+    const p = Math.round(D.pts); D.total += p; if (race && race.state === 'run') race.drift += p;
+    if (p > 400) toast((p > 12000 ? 'Legendary slide' : p > 5000 ? 'Huge drift' : p > 1800 ? 'Great drift' : 'Nice') + '  +' + p.toLocaleString());
+    if (p > D.best) { D.best = p; store.set('bestDrift', p); }
+    api.emit('bank', p);
+    clearDrift();
+  }
   function updateDrift(dt) {
     const ang = Math.abs(car.beta) * 57.3, drifting = ang > 12 && car.speed > 6.5 && car.u > 1 && !car.air && (car.slip[2] + car.slip[3]) > 4;
     if (drifting) { D.time += dt; D.grace = 1.3; D.mult = 1 + Math.min(4, Math.floor(D.time / 2.5)); D.pts += ang * car.speed * dt * 0.9 * D.mult; }
-    else if (D.pts > 0 && (D.grace -= dt) <= 0) {
-      const p = Math.round(D.pts); D.total += p; if (race && race.state === 'run') race.drift += p;
-      if (p > 400) toast((p > 12000 ? 'Legendary slide' : p > 5000 ? 'Huge drift' : p > 1800 ? 'Great drift' : 'Nice') + '  +' + p.toLocaleString());
-      if (p > D.best) { D.best = p; store.set('bestDrift', p); }
-      api.emit('bank', p);
-      D.pts = 0; D.time = 0; D.mult = 1;
-    }
+    else if (D.pts > 0 && (D.grace -= dt) <= 0) bankDrift();
   }
 
   // ------------------------------------------------------------------ effects: skid marks, tyre smoke, sparks, kicked-up leaves
@@ -430,11 +536,11 @@
   function spawnBit(kind, X, Y, Z, vx, vy, vz, life, col) { const k = btI; btI = (btI + 1) % BT; btKind[k] = kind; btPos[3 * k] = X; btPos[3 * k + 1] = Y; btPos[3 * k + 2] = Z; btVel[3 * k] = vx; btVel[3 * k + 1] = vy; btVel[3 * k + 2] = vz; btAge[k] = 0; btLife[k] = life; btCol[3 * k] = col.r; btCol[3 * k + 1] = col.g; btCol[3 * k + 2] = col.b; }
   const SPARK = new T.Color(1.5, 0.7, 0.18);
   function sparks(v) { const n = clamp(Math.round(v * 2.5), 6, 36), y = car.h + 0.45; for (let k = 0; k < n; k++) spawnBit(1, hitX, y, hitZ, car.vx * 0.3 + (Math.random() - 0.5) * 7, 1 + Math.random() * 4, -car.vy * 0.3 + (Math.random() - 0.5) * 7, 0.3 + Math.random() * 0.45, SPARK); }
-  function updateEffects(dt) {
+  function updateEffects(dt, seated = true) {
     const s = car.spec, cs = Math.cos(car.psi), sn = Math.sin(car.psi); let wrote = false;
     for (let i = 0; i < 4; i++) {
       const lx = i < 2 ? s.a : -s.b, ly = (i % 2 ? -1 : 1) * s.track / 2, X = car.x + lx * cs - ly * sn, Z = -(car.y + lx * sn + ly * cs), slip = car.slip[i], surf = car.surf[i];
-      if (slip > 3.2 && !car.air && car.Fz[i] > 300) {
+      if (seated && slip > 3.2 && !car.air && car.Fz[i] > 300) {
         if (surf === 1) {
           const l = 3 * i, lx = lastSkid[l], ly = lastSkid[l + 1], lz = lastSkid[l + 2], Y = car.hh[i] + 0.135;
           if (skidOn[i]) { const dx = X - lx, dz = Z - lz, d = Math.hypot(dx, dz); if (d > 0.04 && d < 3) { const px = -dz / d * 0.11, pz = dx / d * 0.11, o = skN * 12, P4 = skPos;
@@ -460,7 +566,7 @@
     smGeo.attributes.position.needsUpdate = true; smGeo.attributes.aData.needsUpdate = true; smGeo.attributes.aRot.needsUpdate = true;
     if (W.sun) { const h = W.hemi.color, su = W.sun.color; smokeMat.uniforms.light.value.setRGB(h.r * 0.55 + su.r * 0.42, h.g * 0.55 + su.g * 0.42, h.b * 0.55 + su.b * 0.42); }
     // leaves fly up from the tyres on grass
-    if (S.leaves && !car.air && car.speed > 5 && (car.surf[2] === 0 || car.surf[3] === 0)) { leafAcc += dt * Math.min(30, car.speed * 1.2); while (leafAcc >= 1) { leafAcc -= 1; const i = 2 + (Math.random() * 2 | 0), ly = (i % 2 ? -1 : 1) * s.track / 2; spawnBit(0, car.x - s.b * cs - ly * sn, car.hh[i] + 0.15, -(car.y - s.b * sn + ly * cs), car.vx * 0.3 + (Math.random() - 0.5) * 3, 1.2 + Math.random() * 2.6, -car.vy * 0.3 + (Math.random() - 0.5) * 3, 0.9 + Math.random() * 0.9, LEAFC[Math.random() * LEAFC.length | 0]); } }
+    if (seated && S.leaves && !car.air && car.speed > 5 && (car.surf[2] === 0 || car.surf[3] === 0)) { leafAcc += dt * Math.min(30, car.speed * 1.2); while (leafAcc >= 1) { leafAcc -= 1; const i = 2 + (Math.random() * 2 | 0), ly = (i % 2 ? -1 : 1) * s.track / 2; spawnBit(0, car.x - s.b * cs - ly * sn, car.hh[i] + 0.15, -(car.y - s.b * sn + ly * cs), car.vx * 0.3 + (Math.random() - 0.5) * 3, 1.2 + Math.random() * 2.6, -car.vy * 0.3 + (Math.random() - 0.5) * 3, 0.9 + Math.random() * 0.9, LEAFC[Math.random() * LEAFC.length | 0]); } }
     for (let k = 0; k < BT; k++) {
       if (btAge[k] > btLife[k]) { if (btPos[3 * k + 1] > -900) btPos[3 * k + 1] = -999; continue; }
       btAge[k] += dt; btVel[3 * k + 1] -= (btKind[k] ? 12 : 5) * dt; if (!btKind[k]) { btVel[3 * k] += Math.sin(time * 9 + k) * 4 * dt; btVel[3 * k + 2] += Math.cos(time * 7 + k) * 4 * dt; }
@@ -482,12 +588,15 @@
   const setText = (id, v) => { if (hudCache[id] !== v) { hudCache[id] = v; $(id).textContent = v; } };
   const show = (id, on) => { if (hudCache['h' + id] !== on) { hudCache['h' + id] = on; $(id).hidden = !on; } };
   function toast(msg) { const el = $('toast'); el.textContent = msg; el.classList.add('on'); toastT = 2.2; }
-  const fmtTime = (t) => { const m = Math.floor(t / 60), s = t - m * 60; return m + ':' + (s < 10 ? '0' : '') + s.toFixed(2); };
+  const fmtTime = (t) => {
+    const cs = Math.round(t * 100), m = Math.floor(cs / 6000);
+    return `${m}:${((cs % 6000) / 100).toFixed(2).padStart(5, '0')}`;
+  };
   const mini = $('miniC').getContext('2d');
   function updateHud(dt) {
     if (toastT > 0 && (toastT -= dt) <= 0) $('toast').classList.remove('on');
     const sp = Math.round(car.speed * MPH); if (hudCache.sp !== sp) { hudCache.sp = sp; $('speed').firstChild.nodeValue = sp; }
-    setText('gear', car.gear < 0 ? 'R' : String(car.gear));
+    setText('gear', car.gear < 0 ? 'R' : car.gear === 0 ? 'N' : String(car.gear));
     const rp = Math.round(clamp(car.rpm / car.spec.redline, 0, 1) * 100); if (hudCache.rp !== rp) { hudCache.rp = rp; $('rpmFill').style.strokeDasharray = (rp * 2.7646).toFixed(1) + ' 999'; $('dash').classList.toggle('lim', rp >= 96); }
     const rn = Math.round(car.rpm / 50) * 50; if (hudCache.rn !== rn) { hudCache.rn = rn; $('rpmNum').firstChild.nodeValue = rn; }
     show('drift', D.pts > 30); if (D.pts > 30) { setText('driftPts', Math.round(D.pts).toLocaleString()); setText('driftMeta', '×' + D.mult + '   ' + Math.round(Math.abs(car.beta) * 57.3) + '°'); $('driftBarFill').style.transform = 'scaleX(' + clamp(D.grace / 1.3, 0, 1).toFixed(2) + ')'; if (hudCache.mult !== D.mult) { if (D.mult > (hudCache.mult || 1)) { const el = $('driftMeta'); el.classList.remove('pop'); void el.offsetWidth; el.classList.add('pop'); } hudCache.mult = D.mult; } }
@@ -522,6 +631,13 @@
   PRESETS.find((c) => c.id === 'p-taco').night = true;      // runs at night (startRace); set here, not on the line above, so route edits to it merge cleanly
   let courses = [], race = null, ghost = null, beams = [];
   const bests = store.get('bests', {}), ghosts = store.get('ghosts', {});
+  const splitBests = store.get('raceSplitBests', {}) || {};
+  const ghostMaterial = new T.MeshBasicMaterial({ color: 0xf6ead3, transparent: true, opacity: 0.28, depthWrite: false });
+  function splitReference(course, total, routeKey) {
+    const saved = splitBests[course.id];
+    if (saved?.route !== routeKey || !Array.isArray(saved.times) || saved.times.length !== total) return null;
+    return saved.times.every((t, i) => Number.isFinite(t) && t > (i ? saved.times[i - 1] : 0)) ? saved.times : null;
+  }
   function snapCourse(c) { return Object.assign({}, c, { preset: true, pts: c.pts.map((p) => { if (p[2]) return [p[0], p[1], 1]; const r = W.nearestRoad(p[0], -p[1], 150); return r ? [r.x, -r.z] : p; }) }); }
   function courseLen(c) { let d = 0; for (let i = 1; i < c.pts.length; i++) d += Math.hypot(c.pts[i][0] - c.pts[i - 1][0], c.pts[i][1] - c.pts[i - 1][1]); if (c.laps) d = (d + Math.hypot(c.pts[0][0] - c.pts[c.pts.length - 1][0], c.pts[0][1] - c.pts[c.pts.length - 1][1])) * c.laps; return d; }
   function initRaceObjects() {
@@ -540,48 +656,143 @@
     placeCar(p0[0], p0[1], psi); Object.assign(safe, { x: p0[0], y: p0[1], psi, ok: true });
     const tod = course.night ? 'night' : S.tod; if (W.time !== tod) setTod(tod);      // a night course (night: true) runs at night; the player's own time comes back on quit
     const seq = course.laps ? course.pts.slice(1).concat([course.pts[0]]) : course.pts.slice(1);
+    const total = seq.length * (course.laps || 1), routeKey = JSON.stringify([course.laps, course.pts]);
     // the ghost is recorded every gdt s: 0.1 s, or 0.25 s on the presets over 8 km (a 15 minute run: 3,600 samples, about 55 KB in localStorage)
-    race = { course, seq, total: seq.length * (course.laps || 1), gdt: course.preset && courseLen(course) > 8000 ? 0.25 : 0.1, i: 0, t: 0, count: 3.4, state: 'count', rec: [], recT: 0, drift: 0, lastBeep: 4 };
-    D.pts = 0; D.time = 0;
+    race = { course, seq, total, gdt: course.preset && courseLen(course) > 8000 ? 0.25 : 0.1, i: 0, t: 0, count: 3.4, state: 'count', rec: [], recT: 0, drift: 0, lastBeep: 4,
+      routeKey, splitTimes: [], referenceSplits: splitReference(course, total, routeKey), lastSplit: null };
+    clearDrift();
     const gdata = ghosts[course.id];
-    if (gdata && gdata.length > 6) { if (!ghost) { ghost = B.buildCar(car.spec).group; const gm = new T.MeshBasicMaterial({ color: 0xf6ead3, transparent: true, opacity: 0.28, depthWrite: false }); ghost.traverse((o) => { if (o.isMesh) { o.material = gm; o.castShadow = false; } }); scene.add(ghost); } race.ghost = gdata; ghost.visible = true; } else if (ghost) ghost.visible = false;
-    placeBeams(); show('race', true); show('arrow', true); show('bQuit', true); $('hud').classList.add('racing'); api.emit('raceStart', course);
+    race.ghost = Array.isArray(gdata) && gdata.length >= 6 && gdata.length % 3 === 0 && gdata.every(Number.isFinite) ? gdata : null;
+    syncRaceGhost();
+    placeBeams(); show('race', true); show('arrow', true); show('bQuit', true); $('hud').classList.add('racing');
+    show('count', true); setText('count', '3');
+    show('raceSplit', false); setText('raceTime', fmtTime(0)); updateRaceTarget();
+    api.emit('raceStart', course);
   }
   function placeBeams() {
     for (let k = 0; k < 2; k++) { const q = race.i + k, g = beams[k]; if (q >= race.total) { g.visible = false; continue; } const p = race.seq[q % race.seq.length]; g.position.set(p[0], W.heightXZ(p[0], -p[1]), -p[1]); g.visible = true; }
   }
+  function syncRaceGhost() {
+    const visible = !!race?.ghost && race.state !== 'done' && S.raceGhost;
+    if (visible && !ghost) {
+      ghost = B.buildCar(car.spec).group;
+      ghost.name = 'Race ghost';
+      ghost.traverse((mesh) => { if (mesh.isMesh) { mesh.material = ghostMaterial; mesh.castShadow = false; } });
+      scene.add(ghost);
+    }
+    if (ghost) ghost.visible = visible;
+    moveRaceGhost();
+  }
+  function moveRaceGhost() {
+    if (!ghost?.visible) return;
+    const samples = race.ghost, frame = race.state === 'count' ? 0 : race.t / race.gdt;
+    const index = Math.min(Math.floor(frame), samples.length / 3 - 2);
+    const f = clamp(frame - index, 0, 1), i = index * 3;
+    const x = (samples[i] + (samples[i + 3] - samples[i]) * f) / 10;
+    const y = (samples[i + 1] + (samples[i + 4] - samples[i + 1]) * f) / 10;
+    const angle = (samples[i + 5] - samples[i + 2]) / 100;
+    ghost.position.set(x, W.heightXZ(x, -y) + 0.06, -y);
+    ghost.rotation.y = samples[i + 2] / 100 + Math.atan2(Math.sin(angle), Math.cos(angle)) * f;
+  }
   function quitRace() { if (W.time !== S.tod) setTod(S.tod); if (race) api.emit('raceQuit'); race = null; beams.forEach((b) => { b.visible = false; }); if (ghost) ghost.visible = false; show('race', false); show('arrow', false); show('count', false); show('bQuit', false); $('hud').classList.remove('racing'); }
+  function recordRaceSplit() {
+    const elapsed = race.t, reference = race.referenceSplits?.[race.i];
+    const split = { index: race.i + 1, elapsed, delta: reference === undefined ? null : elapsed - reference };
+    race.splitTimes.push(elapsed);
+    race.lastSplit = split;
+    return split;
+  }
+  function showRaceDelta(el, seconds, suffix = '') {
+    const cents = Math.sign(seconds) * Math.round(Math.abs(seconds) * 100);
+    const sign = cents < 0 ? '−' : '+';
+    const label = `${sign}${(Math.abs(cents) / 100).toFixed(2)} s${suffix}`;
+    if (el.textContent !== label) el.textContent = label;
+    el.dataset.pace = cents < 0 ? 'ahead' : cents > 0 ? 'behind' : 'even';
+  }
+  function updateRaceTarget() {
+    const p = race.seq[race.i % race.seq.length], d = Math.hypot(car.x - p[0], car.y - p[1]);
+    const a = Math.atan2(p[1] - car.y, p[0] - car.x) - car.psi;
+    $('arrowI').style.transform = 'rotate(' + (-a * 57.3).toFixed(0) + 'deg)';
+    setText('arrowD', d * 3.281 < 1000 ? Math.round(d * 3.281 / 10) * 10 + ' ft' : (d / 1609.34).toFixed(1) + ' mi');
+    const L = race.course.laps, per = race.seq.length, best = bests[race.course.id];
+    setText('raceMeta', (L ? 'Lap ' + Math.min(L, Math.floor(race.i / per) + 1) + '/' + L + ' · ' : '') + 'Gate ' + (race.i + 1) + '/' + race.total + (best ? ' · Best ' + fmtTime(best) : ''));
+    const split = race.lastSplit;
+    const showSplit = !!split && split.delta !== null && race.t - split.elapsed < 3.5;
+    if (showSplit) showRaceDelta($('raceSplit'), split.delta, ' vs split best');
+    show('raceSplit', showSplit);
+  }
   function updateRace(dt) {
     if (!race) return;
     if (race.state === 'count') {
       race.count -= dt; const n = Math.ceil(race.count - 0.4);
       if (n !== race.lastBeep && n >= 0) { race.lastBeep = n; beep(n ? 440 : 880, n ? 0.18 : 0.5); }
       show('count', true); setText('count', n > 0 ? String(n) : 'GO');
-      if (race.count <= 0.4) { race.state = 'run'; setTimeout(() => show('count', false), 700); }
-    }
-    if (race.state === 'run') {
+      if (race.count <= 0.4) race.state = 'run';
+    } else if (race.state === 'run') {
       race.t += dt;
+      show('count', race.t < 0.7);
       if ((race.recT -= dt) <= 0 && race.rec.length < 18000) { race.recT += race.gdt; race.rec.push(Math.round(car.x * 10), Math.round(car.y * 10), Math.round(car.psi * 100)); }
       const p = race.seq[race.i % race.seq.length], d = Math.hypot(car.x - p[0], car.y - p[1]);
-      if (d < (p[2] && race.i === race.total - 1 ? 7 : 12)) { race.i++; beep(race.i >= race.total ? 1175 : 660, 0.25); api.emit('raceGate', race.i, race.total); if (race.i >= race.total) finishRace(); else placeBeams(); }
+      if (d < (p[2] && race.i === race.total - 1 ? 7 : 12)) {
+        const split = recordRaceSplit();
+        race.i++;
+        beep(race.i >= race.total ? 1175 : 660, 0.25);
+        api.emit('raceGate', race.i, race.total);
+        api.emit('raceSplit', split);
+        if (race.i >= race.total) finishRace(); else placeBeams();
+      }
       if (race && race.state === 'run') {
-        const a = Math.atan2(p[1] - car.y, p[0] - car.x) - car.psi; $('arrowI').style.transform = 'rotate(' + (-a * 57.3).toFixed(0) + 'deg)';
-        setText('arrowD', d * 3.281 < 1000 ? Math.round(d * 3.281 / 10) * 10 + ' ft' : (d / 1609.34).toFixed(1) + ' mi');
-        const L = race.course.laps, per = race.seq.length;
-        setText('raceTime', fmtTime(race.t)); setText('raceMeta', (L ? 'Lap ' + Math.min(L, Math.floor(race.i / per) + 1) + '/' + L + ' · ' : '') + 'Gate ' + (race.i + 1) + '/' + race.total + (bests[race.course.id] ? ' · Best ' + fmtTime(bests[race.course.id]) : ''));
+        setText('raceTime', fmtTime(race.t));
+        updateRaceTarget();
       }
     }
-    if (race && race.ghost && ghost) { const g = race.ghost, f = Math.max(0, race.state === 'count' ? 0 : race.t / race.gdt), i = Math.min(Math.floor(f), g.length / 3 - 2), u = clamp(f - i, 0, 1), o = i * 3; const x = (g[o] + (g[o + 3] - g[o]) * u) / 10, y = (g[o + 1] + (g[o + 4] - g[o + 1]) * u) / 10; let dp = (g[o + 5] - g[o + 2]) / 100; dp = Math.atan2(Math.sin(dp), Math.cos(dp)); ghost.position.set(x, W.heightXZ(x, -y) + 0.06, -y); ghost.rotation.y = g[o + 2] / 100 + dp * u; }
+    moveRaceGhost();
   }
   function finishRace() {
-    race.state = 'done'; beams.forEach((b) => { b.visible = false; }); show('arrow', false); show('race', false); show('bQuit', false);
+    if (D.pts > 0 && crash <= COMBO_CRASH_SPEED) bankDrift();
+    race.state = 'done'; beams.forEach((b) => { b.visible = false; }); show('arrow', false); show('race', false); show('bQuit', false); show('count', false);
+    syncRaceGhost();
     const id = race.course.id, old = bests[id], isBest = !old || race.t < old;
     if (isBest) { bests[id] = race.t; store.set('bests', bests); ghosts[id] = race.rec; store.set('ghosts', ghosts); }
+    if (!race.referenceSplits || race.t < race.referenceSplits[race.total - 1]) {
+      splitBests[id] = { route: race.routeKey, times: race.splitTimes };
+      store.set('raceSplitBests', splitBests);
+    }
     api.emit('raceFinish', race.t, isBest);
     $('finTitle').textContent = race.course.name; $('finTime').textContent = fmtTime(race.t);
     $('finMeta').textContent = (isBest ? (old ? 'New best, ' + (old - race.t).toFixed(2) + ' s faster. ' : 'First time on the board. ') : 'Best is ' + fmtTime(old) + '. ') + 'Drift points this run: ' + race.drift.toLocaleString() + '.';
+    renderFinishSplits();
     openPanel('pFinish');
   }
+  function renderFinishSplits() {
+    const rows = $('finSplitRows');
+    rows.replaceChildren();
+    show('finSplits', false);
+    $('bFinishSplits').setAttribute('aria-expanded', 'false');
+    $('finSplitCompare').hidden = !race.referenceSplits;
+    for (const [i, elapsed] of race.splitTimes.entries()) {
+      const row = rows.insertRow();
+      const gate = document.createElement('th');
+      const suffix = i === race.total - 1 ? ' · Finish' : '';
+      gate.scope = 'row';
+      gate.textContent = race.course.laps
+        ? 'Lap ' + (Math.floor(i / race.seq.length) + 1) + ' · ' + (i % race.seq.length + 1) + suffix
+        : (i + 1) + suffix;
+      row.append(gate);
+      row.insertCell().textContent = fmtTime(elapsed - (race.splitTimes[i - 1] ?? 0));
+      row.insertCell().textContent = fmtTime(elapsed);
+      if (race.referenceSplits) {
+        const pace = row.insertCell();
+        pace.className = 'racePace';
+        showRaceDelta(pace, elapsed - race.referenceSplits[i]);
+      }
+    }
+  }
+  $('bFinishSplits').onclick = () => {
+    const open = $('finSplits').hidden;
+    show('finSplits', open);
+    $('bFinishSplits').setAttribute('aria-expanded', open);
+  };
   $('bRetry').onclick = () => startRace(race.course);
   $('bFree').onclick = () => { quitRace(); closePanel(); };
   $('bQuit').onclick = quitRace;
@@ -602,7 +813,7 @@
   const saveCourses = () => store.set('courses', courses.filter((c) => !c.preset));
 
   // course editor: tap the map to drop checkpoints
-  const ed = { pts: [], laps: 2, loop: true, cx: 1024, cy: 1024, zoom: 1, ptrs: new Map(), moved: 0, pinch: 0 };
+  const ed = { pts: [], laps: 2, loop: true, cx: 1024, cy: 1024, zoom: 1, ptrs: new Map(), moved: 0, pinch: 0, discardTimer: 0, coursesBack: null };
   const edC = $('edMap'), edG = edC.getContext('2d');
   function edDraw() {
     const w = edC.clientWidth, h = edC.clientHeight, dpr = Math.min(2, devicePixelRatio || 1); if (!w) return;
@@ -630,7 +841,7 @@
     const r = W.nearestRoad(x, z, 90);
     if (!r || Math.abs(r.x) > W.PLAY - 20 || Math.abs(r.z) > W.PLAY - 20) { $('edHint').textContent = 'No street there. Tap closer to a road inside the map.'; return; }
     if (ed.pts.length >= 40) { $('edHint').textContent = 'A course holds up to 40 checkpoints.'; return; }
-    ed.pts.push([Math.round(r.x * 10) / 10, Math.round(-r.z * 10) / 10]); edHint(); edDraw();
+    ed.pts.push([Math.round(r.x * 10) / 10, Math.round(-r.z * 10) / 10]); resetEditorCancel(); edHint(); edDraw();
   };
   edC.addEventListener('pointerup', edUp); edC.addEventListener('pointercancel', edUp);
   edC.addEventListener('wheel', (e) => { e.preventDefault(); edZoom(e.deltaY < 0 ? 1.25 : 0.8, e.offsetX, e.offsetY); }, { passive: false });
@@ -638,10 +849,20 @@
   function edHint() { const n = ed.pts.length; $('edHint').textContent = n === 0 ? 'Tap streets to drop checkpoints in driving order. The first one is the start line. Drag to pan, pinch or scroll to zoom.' : n === 1 ? 'Start line set. Tap the next street corner.' : n + ' checkpoints. ' + (ed.loop ? 'The loop closes back to the start.' : 'The last one is the finish.'); }
   // map view = the course editor's map in 'drop' mode: a tap on a street (or a place button) puts the car there, facing along the road
   const DROPS = { taco: [-18087.6, 1255.3], north: [1942.9, 6188.8], south: [523, -2560] };
-  function setDrop(on) { ed.drop = on; $('pEditor').classList.toggle('drop', on); $('pEditor').querySelector('h2').textContent = on ? 'Map' : 'Create a course'; $('bEdCancel').textContent = on ? 'Close' : 'Cancel'; }
-  function openDropMap() {
+  function resetEditorCancel() {
+    clearTimeout(ed.discardTimer);
+    ed.discardTimer = 0;
+    $('bEdCancel').textContent = ed.drop ? 'Close' : 'Cancel';
+  }
+  function setDrop(on) {
+    ed.drop = on;
+    $('pEditor').classList.toggle('drop', on);
+    $('pEditor').querySelector('h2').textContent = on ? 'Map' : 'Create a course';
+    resetEditorCancel();
+  }
+  function openDropMap(from) {
     if (!W || mode !== 'drive') return; if (race && race.state !== 'done') { toast('Quit the race first: Menu, then Quit race'); return; }
-    setDrop(true); ed.pts = []; ed.zoom = 3; ed.cx = (car.x + W.HALF) * W.mapScale; ed.cy = (-car.y + W.HALF) * W.mapScale; edClampView(); openPanel('pEditor');
+    setDrop(true); ed.pts = []; ed.zoom = 3; ed.cx = (car.x + W.HALF) * W.mapScale; ed.cy = (-car.y + W.HALF) * W.mapScale; edClampView(); openPanel('pEditor', from);
     $('edHint').textContent = 'Tap any street to drop your car there. Drag to pan, pinch or scroll to zoom.'; requestAnimationFrame(edDraw);
   }
   function dropAt(X, Z, maxD) {
@@ -649,38 +870,57 @@
     setDrop(false); closePanel(); placeCar(r.x, -r.z, Math.atan2(-(r.tz || 0), r.tx || 1)); toast('Dropped on ' + (r.name || 'the road'));
   }
   for (const b of document.querySelectorAll('[data-drop]')) b.onclick = () => { const k = b.dataset.drop; if (k === 'square') { setDrop(false); closePanel(); placeCar(home.x, home.y, home.psi); toast('Dropped at the courthouse square'); } else dropAt(DROPS[k][0], -DROPS[k][1], 250); };
-  function openEditor() { setDrop(false); ed.pts = []; ed.zoom = 3; ed.cx = (car.x + W.HALF) * W.mapScale; ed.cy = (-car.y + W.HALF) * W.mapScale; edClampView(); $('edName').value = ''; openPanel('pEditor'); edHint(); seg('segType', ed.loop ? 'loop' : 'sprint'); seg('segLaps', String(ed.laps)); requestAnimationFrame(edDraw); }
+  function openEditor() {
+    ed.coursesBack = panelBack;
+    setDrop(false); ed.pts = []; ed.zoom = 3; ed.cx = (car.x + W.HALF) * W.mapScale; ed.cy = (-car.y + W.HALF) * W.mapScale; edClampView(); $('edName').value = '';
+    openPanel('pEditor'); edHint(); seg('segType', ed.loop ? 'loop' : 'sprint'); seg('segLaps', String(ed.laps)); requestAnimationFrame(edDraw);
+  }
   $('bNewCourse').onclick = openEditor;
-  $('bMap').onclick = openDropMap; $('bPauseMap').onclick = () => { closePanel(); openDropMap(); };
+  $('bMap').onclick = () => openDropMap(); $('bPauseMap').onclick = () => openDropMap('pPause');
   $('bEdCancel').onclick = () => {      // checkpoints are only thrown away on a second press
-    if (ed.drop) { setDrop(false); closePanel(); return; }
-    const b = $('bEdCancel'); if (ed.pts.length && !b.dataset.sure) { b.dataset.sure = 1; b.textContent = 'Discard?'; $('edHint').textContent = 'Press again to throw away ' + ed.pts.length + (ed.pts.length > 1 ? ' checkpoints.' : ' checkpoint.'); setTimeout(() => { delete b.dataset.sure; b.textContent = 'Cancel'; }, 2500); return; }
-    openPanel('pCourses');
+    if (ed.drop) { setDrop(false); if (panelBack) openPanel(panelBack); else closePanel(); return; }
+    if (ed.pts.length && !ed.discardTimer) {
+      $('bEdCancel').textContent = 'Discard?';
+      $('edHint').textContent = 'Press again to throw away ' + ed.pts.length + (ed.pts.length > 1 ? ' checkpoints.' : ' checkpoint.');
+      ed.discardTimer = setTimeout(() => { resetEditorCancel(); edHint(); }, 2500);
+      return;
+    }
+    resetEditorCancel();
+    openPanel('pCourses', ed.coursesBack);
   };
-  $('bEdUndo').onclick = () => { ed.pts.pop(); edHint(); edDraw(); };
-  $('bEdClear').onclick = () => { ed.pts = []; edHint(); edDraw(); };
+  $('bEdUndo').onclick = () => { ed.pts.pop(); resetEditorCancel(); edHint(); edDraw(); };
+  $('bEdClear').onclick = () => { ed.pts = []; resetEditorCancel(); edHint(); edDraw(); };
   $('bEdSave').onclick = () => {
     const need = ed.loop ? 3 : 2; if (ed.pts.length < need) { $('edHint').textContent = 'Add at least ' + need + ' checkpoints for a ' + (ed.loop ? 'loop' : 'sprint') + '.'; return; }
     const c = { id: 'c' + Date.now().toString(36), name: $('edName').value.trim() || 'My course ' + (courses.filter((q) => !q.preset).length + 1), laps: ed.loop ? ed.laps : 0, pts: ed.pts.slice() };
-    courses.push(c); saveCourses(); startRace(c);
+    resetEditorCancel(); courses.push(c); saveCourses(); startRace(c);
   };
 
   // ------------------------------------------------------------------ panels
   function seg(id, value, onPick) {
-    const el = $(id); for (const b of el.children) { b.classList.toggle('on', b.dataset.v === String(value)); if (onPick) b.onclick = () => { seg(id, b.dataset.v); onPick(b.dataset.v); }; }
+    const el = $(id); for (const b of el.children) {
+      const selected = b.dataset.v === String(value);
+      b.classList.toggle('on', selected);
+      b.setAttribute('aria-pressed', selected);
+      if (onPick) b.onclick = () => { seg(id, b.dataset.v); onPick(b.dataset.v); };
+    }
   }
   function openPanel(id, from) {      // from: the panel that Close / Escape / B return to (sub-menus of Paused)
     if (!W && id !== 'pHelp') return; for (const p of document.querySelectorAll('.panel')) p.hidden = p.id !== id;
+    if (id === 'pOptions') optionsBack = from || null;
+    if (id !== 'pPad') padSetup = null;
     const f = document.activeElement, kb = f && f.matches(':focus-visible'); if (f && f.blur) f.blur(); if (kb) $(id).querySelector('button').focus();     // keyboard and pad users land on the new panel
-    panel = id; panelBack = from || null; const cb = $(id).querySelector('[data-close]'); if (cb) cb.textContent = from ? 'Back' : cb.dataset.label || (cb.dataset.label = cb.textContent); $('shade').hidden = false; $('shade').classList.toggle('clear', id === 'pGarage'); $('hud').classList.toggle('quiet', id === 'pGarage'); $('title').hidden = true; keys.clear();
+    const preview = id === 'pGarage' || id === 'pCockpit';
+    panel = id; panelBack = from || null; const cb = $(id).querySelector('[data-close]'); if (cb) cb.textContent = from ? 'Back' : cb.dataset.label || (cb.dataset.label = cb.textContent); $('shade').hidden = false; $('shade').classList.toggle('clear', preview); $('hud').classList.toggle('quiet', preview); $('title').hidden = true; keys.clear();
     if (id === 'pGarage') renderGarage(); if (id === 'pCourses') renderCourses();
   }
   function closePanel() {
     if (panel === 'pFinish' && race && race.state === 'done') quitRace();
+    padSetup = null;
     for (const p of document.querySelectorAll('.panel')) p.hidden = true; panel = null; $('shade').hidden = true; $('hud').classList.remove('quiet');
     if (mode === 'title') $('title').hidden = false;
   }
-  function back() { if (panel === 'pEditor') $('bEdCancel').click(); else if (panelBack) openPanel(panelBack); else closePanel(); }
+  function back() { if (panel === 'pEditor') $('bEdCancel').click(); else if (panelBack === 'pOptions') openPanel('pOptions', optionsBack); else if (panelBack) openPanel(panelBack); else closePanel(); }
   for (const b of document.querySelectorAll('[data-close]')) b.onclick = () => { const g = panel === 'pGarage'; back(); if (g && mode === 'title') startDriving(); };
   $('shade').onclick = () => { if (panel !== 'pFinish' && panel !== 'pEditor') back(); };
   const PAINTS = [0xf3f3ee, 0xb9bcc2, 0x6f747b, 0x16181d, 0xc8161d, 0xe2581c, 0xf2c230, 0x2f6b3a, 0x1f4fa8, 0x5a2d82, 0x7a1f2b, 0x3aa0c8];
@@ -706,7 +946,26 @@
       info.append(n, sp, bars); b.append(sw, info); b.onclick = () => { setCar(c.id, S.drift); renderGarage(); }; list.append(b);
     }
   }
-  $('bPadSetup').onclick = padSetupStart; $('bPadStd').onclick = () => { padMap = null; store.set('padMap', null); padOptText(); toast('Standard controller layout'); }; padOptText();
+  $('bPadSetup').onclick = () => padSetupStart(false); $('bPadStd').onclick = () => { padMap = null; store.set('padMap', null); padOptText(); toast('Standard controller layout'); }; padOptText();
+  for (const [button, target] of [['bCockpitSetup', 'pCockpit'], ['bSimSetup', 'pSim'], ['bSimTest', 'pSimTest'], ['bWheelFeedback', 'pWheelFeedback']]) {
+    $(button).onclick = () => openPanel(target, 'pOptions');
+  }
+  seg('segCamera', camMode, (value) => setCameraMode(Number(value)));
+  function setCockpitSetting(input, value) {
+    input.value = value;
+    const n = input.valueAsNumber;
+    cockpitSettings[input.id] = n;
+    input.nextElementSibling.textContent = input.id === 'cockpitFov' ? n + '°' : (n > 0 ? '+' : '') + n + ' cm';
+  }
+  for (const [key, initial] of Object.entries(cockpitDefaults)) {
+    const input = $(key);
+    const saved = store.get(key, initial);
+    setCockpitSetting(input, Number.isFinite(saved) ? saved : initial);
+    input.oninput = () => { setCockpitSetting(input, input.valueAsNumber); store.set(key, cockpitSettings[key]); };
+  }
+  $('bCockpitReset').onclick = () => {
+    for (const [key, initial] of Object.entries(cockpitDefaults)) { setCockpitSetting($(key), initial); store.set(key, initial); }
+  };
   seg('segQuality', S.quality, (v) => { autoQ = false; S.quality = +v; store.set('quality', S.quality); applyQuality(); });
   // driver aids: the preset sets all four; a detail row lights the preset only when all four match it
   const aidsShow = () => { const on = S.tc === 2 && S.abs && S.esc && S.cs, off = S.tc === 0 && S.abs && !S.esc && !S.cs;
@@ -720,6 +979,11 @@
   seg('segLeaves', S.leaves ? 1 : 0, (v) => { S.leaves = v === '1'; store.set('leaves', S.leaves); W.setLeaves(S.leaves); });
   seg('segTraffic', S.traffic, (v) => { S.traffic = v; store.set('traffic', v); });
   $('segTraffic').parentElement.hidden = !B.buildTraffic;
+  seg('segRaceGhost', S.raceGhost ? 1 : 0, (v) => {
+    S.raceGhost = v === '1';
+    store.set('raceGhost', S.raceGhost);
+    syncRaceGhost();
+  });
   // photo mode: the game freezes, the HUD hides, drag orbits the camera, the wheel or a pinch zooms; the controls fade after 2 s
   const photoBar = document.createElement('div'), bSave = document.createElement('button'), cap = document.createElement('div'), pRow = document.createElement('div');
   photoBar.style.cssText = 'left:50%;bottom:0;transform:translateX(-50%);display:none;flex-direction:column;align-items:center;gap:8px;transition:opacity .4s,visibility .4s';
@@ -768,7 +1032,7 @@
   $('bReset').onclick = resetCar;
   $('bTitleCars').onclick = () => openPanel('pGarage'); $('bTitleRace').onclick = () => openPanel('pCourses'); $('bTitleHelp').onclick = () => openPanel('pHelp'); $('bTitleOptions').onclick = () => openPanel('pOptions');
   // controls strip: stays until gas, steering and handbrake have each been used once (then never again)
-  const tutEl = document.createElement('div'); tutEl.hidden = true; $('stage2').append(tutEl);
+  const tutEl = document.createElement('div'); tutEl.id = 'tut'; tutEl.hidden = true; $('stage2').append(tutEl);
   tutEl.style.cssText = 'position:absolute;left:50%;bottom:' + (isTouch ? 250 : innerWidth <= 920 ? 226 : 166) + 'px;transform:translateX(-50%);max-width:92%;width:max-content;text-align:center;padding:6px 12px;border-radius:4px;background:rgba(24,22,23,.62);font:600 16px var(--text);letter-spacing:.04em;pointer-events:none';
   tutEl.textContent = isTouch ? 'Hold GAS · tap E-BRAKE in a turn to slide' : 'W gas · S brake · A D steer · Space handbrake · Esc menu';
   function enterDrive() { mode = 'drive'; $('title').hidden = true; $('hud').hidden = false; initAudio(); tutEl.hidden = tut === 7; api.emit('drive'); }
